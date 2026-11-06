@@ -1,7 +1,6 @@
 package api
 
 import (
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -9,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"shop/internal/auth"
+	"shop/internal/config"
 	"shop/internal/database"
 	"shop/internal/logx"
 	"shop/internal/model"
@@ -17,6 +17,7 @@ import (
 
 // Start 启动 Gin API 服务器，监听 :8080（可用 API_PORT 覆盖）。
 func Start() {
+	runtimeConfig := config.Current()
 	if err := logx.Init(); err != nil {
 		logx.L().Errorf("日志初始化失败，使用默认配置: %v", err)
 	}
@@ -246,7 +247,7 @@ func Start() {
 		go startOrderExpiry(db, payer, hub)
 	}
 
-	port := os.Getenv("API_PORT")
+	port := runtimeConfig.Server.Port
 	if port == "" {
 		port = "8080"
 	}
@@ -289,7 +290,7 @@ func isLocalOrigin(origin string) bool {
 }
 
 func corsMiddleware() gin.HandlerFunc {
-	extra := os.Getenv("CORS_ALLOWED_ORIGINS")
+	extra := config.Current().CORS.AllowedOrigins
 	return func(c *gin.Context) {
 		origin := c.GetHeader("Origin")
 		if !corsAllowed(origin, extra) {

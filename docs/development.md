@@ -24,6 +24,7 @@ cd ..
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| `SHOP_CONFIG_FILE` | 空 | YAML 配置文件路径；默认自动寻找 `config/config.yaml` |
 | `MYSQL_HOST` | `192.168.57.47` | MySQL 主机 |
 | `MYSQL_PORT` | `3306` | MySQL 端口 |
 | `MYSQL_USER` | `root` | MySQL 用户 |
@@ -53,7 +54,7 @@ Redis 不可用时应用会启动并降级。`JWT_SECRET` 未设置时每次重�
 
 ### 支付宝
 
-支付宝支持 `config/alipay.local.json` 或环境变量 `ALIPAY_*`。配置优先级、密钥格式、沙箱/生产和回调限制见[支付宝配置](alipay-config.md)。
+后端运行时配置优先从 `config/config.yaml` 读取，环境变量会覆盖 YAML 中的同名配置。可复制 `config/config.example.yaml` 创建本地配置；生产环境可用 `SHOP_CONFIG_FILE` 指定路径。支付宝也支持独立的 `config/alipay.local.yaml`，配置优先级、密钥格式、沙箱/生产和回调限制见[支付宝配置](alipay-config.md)。
 
 ## 本地运行
 

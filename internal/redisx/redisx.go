@@ -3,11 +3,11 @@ package redisx
 import (
 	"context"
 	"errors"
-	"os"
-	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"shop/internal/config"
 )
 
 // ErrUnavailable 表示 Redis 未配置或不可用，调用方应据此降级。
@@ -22,19 +22,12 @@ type Config struct {
 
 // ConfigFromEnv 从环境变量读取配置：REDIS_ADDR / REDIS_PASSWORD / REDIS_DB。
 func ConfigFromEnv() Config {
-	db, _ := strconv.Atoi(os.Getenv("REDIS_DB"))
+	redisConfig := config.Current().Redis
 	return Config{
-		Addr:     envOr("REDIS_ADDR", "192.168.57.47:6379"),
-		Password: os.Getenv("REDIS_PASSWORD"),
-		DB:       db,
+		Addr:     redisConfig.Addr,
+		Password: redisConfig.Password,
+		DB:       redisConfig.DB,
 	}
-}
-
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
 
 // Client 是 go-redis 客户端的薄封装：启动时探测一次可用性，

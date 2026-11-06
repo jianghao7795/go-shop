@@ -1,26 +1,28 @@
 package database
 
 import (
-	"os"
 	"strings"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+
+	"shop/internal/config"
 )
 
 // DSN 返回连接目标数据库的 MySQL DSN，配置项均可通过环境变量覆盖。
 func DSN() string {
-	host := envOr("MYSQL_HOST", "192.168.57.47")
-	port := envOr("MYSQL_PORT", "3306")
-	user := envOr("MYSQL_USER", "root")
-	password := envOr("MYSQL_PASSWORD", "123456")
-	database := envOr("MYSQL_DATABASE", "shop")
+	dbConfig := config.Current().MySQL
+	host := dbConfig.Host
+	port := dbConfig.Port
+	user := dbConfig.User
+	password := dbConfig.Password
+	database := dbConfig.Database
 	return user + ":" + password + "@tcp(" + host + ":" + port + ")/" + database + "?parseTime=true&charset=utf8mb4&loc=Local"
 }
 
 // AdminDSN 返回不指定数据库的 DSN，用于在目标库不存在时创建它。
 func AdminDSN() string {
-	database := envOr("MYSQL_DATABASE", "shop")
+	database := config.Current().MySQL.Database
 	return strings.Replace(DSN(), "/"+database+"?", "/?", 1)
 }
 
@@ -34,18 +36,11 @@ func Open() (*gorm.DB, error) {
 	if adminErr != nil {
 		return nil, err
 	}
-	database := envOr("MYSQL_DATABASE", "shop")
+	database := config.Current().MySQL.Database
 	if createErr := admin.Exec("CREATE DATABASE IF NOT EXISTS `" + database + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").Error; createErr != nil {
 		return nil, createErr
 	}
 	adminSQL, _ := admin.DB()
 	adminSQL.Close()
 	return gorm.Open(mysql.Open(DSN()), &gorm.Config{})
-}
-
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }

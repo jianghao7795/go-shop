@@ -35,6 +35,21 @@ func TestAlipayLocalFileConfig(t *testing.T) {
 	}
 }
 
+func TestAlipayYAMLFileConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alipay.local.yaml")
+	content := []byte("app_id: yaml-app\nprivate_key: |\n  -----BEGIN PRIVATE KEY-----\n  yaml-test-key\n  -----END PRIVATE KEY-----\npublic_key: yaml-public\nproduction: true\nnotify_url: https://example.com/notify\n")
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, ready, err := readAlipayConfig(path, true, noAlipayEnv)
+	if err != nil || !ready || cfg.appID != "yaml-app" || cfg.publicKey != "yaml-public" || !cfg.production || cfg.notifyURL != "https://example.com/notify" {
+		t.Fatalf("YAML payment configuration was not loaded: cfg=%#v ready=%v err=%v", cfg, ready, err)
+	}
+	if !strings.Contains(cfg.privateKey, "yaml-test-key") {
+		t.Fatal("multiline YAML private key was not loaded")
+	}
+}
+
 func TestAlipayEnvironmentOverridesLocalFile(t *testing.T) {
 	path := writeAlipayTestConfig(t, `{"appId":"file-app","privateKey":"file-private","publicKey":"file-public","production":true,"notifyUrl":"https://example.com/file"}`)
 	env := map[string]string{"ALIPAY_APP_ID": "env-app", "ALIPAY_PRIVATE_KEY": "env-private", "ALIPAY_PUBLIC_KEY": "env-public", "ALIPAY_PRODUCTION": "false", "ALIPAY_NOTIFY_URL": ""}

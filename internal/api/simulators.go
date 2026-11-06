@@ -1,18 +1,18 @@
 package api
 
 import (
-	"os"
 	"time"
 
 	"gorm.io/gorm"
 
+	"shop/internal/config"
 	"shop/internal/logx"
 	"shop/internal/model"
 )
 
 // simulatorsEnabled 返回是否启用后台模拟器（自动发货/营销推送）。默认关闭，仅演示环境开启。
 func simulatorsEnabled() bool {
-	return os.Getenv("ENABLE_SIMULATORS") == "true"
+	return config.Current().Simulator.Enabled
 }
 
 // startSimulators 启动两个后台模拟器，用于演示服务器主动推送：

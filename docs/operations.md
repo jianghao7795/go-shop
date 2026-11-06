@@ -101,7 +101,7 @@ go run ./cmd/cart-migrate -apply
 
 ### 支付不可用
 
-检查 `config/alipay.local.json` 或 `ALIPAY_*` 环境变量，确认私钥、公钥格式和 `ALIPAY_PRODUCTION` 值。没有公网 HTTPS 时支付宝异步回调不可达，但页面轮询和后端补查仍可同步支付结果。
+检查 `config/alipay.local.yaml` 或 `ALIPAY_*` 环境变量，确认私钥、公钥格式和 `ALIPAY_PRODUCTION` 值。没有公网 HTTPS 时支付宝异步回调不可达，但页面轮询和后端补查仍可同步支付结果。
 
 ### 上传文件丢失
 

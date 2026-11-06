@@ -1,0 +1,33 @@
+# Copy this file to config/config.yaml for a local server configuration.
+# Environment variables with the same names still override these values.
+server:
+  port: "8080"
+
+mysql:
+  host: "192.168.57.47"
+  port: "3306"
+  user: "root"
+  password: "change-me"
+  database: "shop"
+
+redis:
+  addr: "192.168.57.47:6379"
+  password: ""
+  db: 0
+
+jwt:
+  secret: "change-me-to-a-long-random-secret"
+
+cors:
+  allowed_origins: ""
+
+simulator:
+  enabled: false
+
+# Payment credentials are optional. Keep private keys out of source control.
+alipay:
+  app_id: ""
+  private_key: ""
+  public_key: ""
+  production: false
+  notify_url: ""

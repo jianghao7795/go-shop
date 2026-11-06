@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
+	"shop/internal/config"
 	"shop/internal/logx"
 	"shop/internal/model"
 )
@@ -54,7 +54,7 @@ func resolveJWTSecret(configured string) string {
 
 // New 构建 JWT 认证中间件：仅校验数据库中的注册用户，数据库不可用时登录一律失败。
 func New(db *gorm.DB) (*jwt.GinJWTMiddleware, error) {
-	secret := os.Getenv("JWT_SECRET")
+	secret := config.Current().JWT.Secret
 	if secret == "" {
 		logx.L().Warnf("JWT_SECRET 未设置，已生成临时随机密钥（重启后已登录用户需重新登录）")
 	}
