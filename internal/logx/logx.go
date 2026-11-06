@@ -1,19 +1,46 @@
 package logx
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"time"
 
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
+	"github.com/rs/zerolog"
 )
 
-var logger *zap.SugaredLogger
+type Logger struct {
+	logger zerolog.Logger
+}
 
-// Init 初始化日志：按日期分目录 logs/YYYY-MM-DD/，按级别分文件
-// info.log（Info 及以上）、warning.log（Warn 及以上）、error.log（Error 及以上）、
-// fatal.log（Fatal），同时输出到 stdout。
+var logger = newDefaultLogger()
+
+type logSink struct {
+	minLevel zerolog.Level
+	writer   io.Writer
+}
+
+type levelWriter struct {
+	sinks []logSink
+}
+
+func (w levelWriter) Write(p []byte) (int, error) {
+	return w.WriteLevel(zerolog.InfoLevel, p)
+}
+
+func (w levelWriter) WriteLevel(level zerolog.Level, p []byte) (int, error) {
+	var firstErr error
+	for _, sink := range w.sinks {
+		if level < sink.minLevel {
+			continue
+		}
+		if _, err := sink.writer.Write(p); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return len(p), firstErr
+}
+
 func Init() error {
 	dir := filepath.Join("logs", time.Now().Format("2006-01-02"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -28,7 +55,7 @@ func Init() error {
 	if err != nil {
 		return err
 	}
-	errFile, err := openLogFile(filepath.Join(dir, "error.log"))
+	errorFile, err := openLogFile(filepath.Join(dir, "error.log"))
 	if err != nil {
 		return err
 	}
@@ -37,47 +64,59 @@ func Init() error {
 		return err
 	}
 
-	enc := consoleEncoder()
-
-	core := zapcore.NewTee(
-		zapcore.NewCore(enc, zapcore.AddSync(os.Stdout), zapcore.InfoLevel),
-		zapcore.NewCore(enc, zapcore.AddSync(infoFile), zapcore.InfoLevel),
-		zapcore.NewCore(enc, zapcore.AddSync(warnFile), zapcore.WarnLevel),
-		zapcore.NewCore(enc, zapcore.AddSync(errFile), zapcore.ErrorLevel),
-		zapcore.NewCore(enc, zapcore.AddSync(fatalFile), zapcore.FatalLevel),
-	)
-
-	logger = zap.New(core, zap.AddCaller()).Sugar()
+	logger = &Logger{logger: zerolog.New(levelWriter{sinks: []logSink{
+		{minLevel: zerolog.InfoLevel, writer: zerolog.ConsoleWriter{Out: os.Stdout, TimeFormat: time.RFC3339, NoColor: true}},
+		{minLevel: zerolog.InfoLevel, writer: zerolog.ConsoleWriter{Out: infoFile, TimeFormat: time.RFC3339, NoColor: true}},
+		{minLevel: zerolog.WarnLevel, writer: zerolog.ConsoleWriter{Out: warnFile, TimeFormat: time.RFC3339, NoColor: true}},
+		{minLevel: zerolog.ErrorLevel, writer: zerolog.ConsoleWriter{Out: errorFile, TimeFormat: time.RFC3339, NoColor: true}},
+		{minLevel: zerolog.FatalLevel, writer: zerolog.ConsoleWriter{Out: fatalFile, TimeFormat: time.RFC3339, NoColor: true}},
+	}}).With().Timestamp().Caller().Logger()}
 	return nil
 }
 
-// openLogFile 以追加写模式打开日志文件。
 func openLogFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 }
 
-// consoleEncoder 返回控制台可读的编码器配置。
-func consoleEncoder() zapcore.Encoder {
-	return zapcore.NewConsoleEncoder(zapcore.EncoderConfig{
-		TimeKey:        "ts",
-		LevelKey:       "level",
-		NameKey:        "logger",
-		CallerKey:      "caller",
-		MessageKey:     "msg",
-		StacktraceKey:  "stacktrace",
-		LineEnding:     zapcore.DefaultLineEnding,
-		EncodeLevel:    zapcore.CapitalLevelEncoder,
-		EncodeTime:     zapcore.ISO8601TimeEncoder,
-		EncodeDuration: zapcore.SecondsDurationEncoder,
-		EncodeCaller:   zapcore.ShortCallerEncoder,
-	})
+func newDefaultLogger() *Logger {
+	writer := zerolog.ConsoleWriter{Out: os.Stdout, TimeFormat: time.RFC3339, NoColor: true}
+	return &Logger{logger: zerolog.New(writer).With().Timestamp().Caller().Logger()}
 }
 
-// L 返回全局 sugared logger；未调用 Init 时回退到开发默认配置。
-func L() *zap.SugaredLogger {
-	if logger == nil {
-		l, _ := zap.NewDevelopment()
-		logger = l.Sugar()
+func (l *Logger) Infof(format string, args ...any) {
+	l.logger.Info().Msgf(format, args...)
+}
+
+func (l *Logger) Warnf(format string, args ...any) {
+	l.logger.Warn().Msgf(format, args...)
+}
+
+func (l *Logger) Errorf(format string, args ...any) {
+	l.logger.Error().Msgf(format, args...)
+}
+
+func (l *Logger) Fatalf(format string, args ...any) {
+	l.logger.Fatal().Msgf(format, args...)
+}
+
+func (l *Logger) Infow(message string, keyValues ...any) {
+	addFields(l.logger.Info(), keyValues...).Msg(message)
+}
+
+func addFields(event *zerolog.Event, keyValues ...any) *zerolog.Event {
+	for i := 0; i+1 < len(keyValues); i += 2 {
+		key, ok := keyValues[i].(string)
+		if !ok {
+			key = "field"
+		}
+		event = event.Interface(key, keyValues[i+1])
 	}
+	if len(keyValues)%2 != 0 {
+		event = event.Interface("field", keyValues[len(keyValues)-1])
+	}
+	return event
+}
+
+func L() *Logger {
 	return logger
 }
