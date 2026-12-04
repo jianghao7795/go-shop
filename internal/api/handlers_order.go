@@ -228,6 +228,32 @@ func listOrders(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
+func countOrdersByStatus(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !dbRequired(c, db) {
+			return
+		}
+		var rows []struct {
+			Status string
+			Count  int64
+		}
+		err := db.WithContext(c.Request.Context()).Model(&model.Order{}).
+			Where("user_id = ?", currentUser(c)).
+			Select("status, COUNT(*) AS count").Group("status").Scan(&rows).Error
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "订单统计失败，请稍后重试"})
+			return
+		}
+		byStatus := make(map[string]int64, len(rows))
+		var total int64
+		for _, row := range rows {
+			byStatus[row.Status] = row.Count
+			total += row.Count
+		}
+		c.JSON(http.StatusOK, gin.H{"total": total, "byStatus": byStatus})
+	}
+}
+
 func updateOrderStatus(db *gorm.DB, hub *notificationHub, payers ...alipayPayer) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !dbRequired(c, db) {

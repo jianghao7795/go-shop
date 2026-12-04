@@ -159,6 +159,7 @@ func Start() {
 	protected.DELETE("/addresses/:id", deleteAddress(db))
 	protected.PUT("/addresses/:id/default", setDefaultAddress(db))
 	protected.GET("/orders", listOrders(db))
+	protected.GET("/orders/counts", countOrdersByStatus(db))
 	protected.POST("/orders", createOrder(db))
 	protected.GET("/orders/:id", getOrder(db))
 	protected.POST("/orders/:id/pay", payOrder(db, payer, payDisabled))

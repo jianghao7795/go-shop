@@ -1,13 +1,35 @@
 <script setup lang="ts">
+import { ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { showToast, showImagePreview } from "vant";
 import { useUserStore } from "../stores/user";
 import { useNotificationStore } from "../stores/notification";
 import { avatarSrc } from "../lib/avatar";
+import { fetchOrderCounts, type OrderCounts } from "../lib/orders";
 
 const router = useRouter();
 const userStore = useUserStore();
 const notificationStore = useNotificationStore();
+const orderCounts = ref<OrderCounts>();
+const orderShortcuts = [
+  { status: "pending", icon: "pending-payment", text: "待付款" },
+  { status: "shipped", icon: "logistics", text: "待收货" },
+  { status: "completed", icon: "comment-o", text: "待评价" },
+  { status: "aftersale", icon: "after-sale", text: "售后" },
+];
+
+watch(() => userStore.token, async (token, _, onCleanup) => {
+  orderCounts.value = undefined;
+  if (!token) return;
+
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  try {
+    orderCounts.value = await fetchOrderCounts(controller.signal);
+  } catch {
+    // An unavailable count does not prevent opening the orders page.
+  }
+}, { immediate: true });
 
 function goLogin() {
   router.push({ name: "login", query: { redirect: "/profile" } });
@@ -46,12 +68,21 @@ function previewAvatar() {
       <van-button v-else round plain size="small" @click="logout">退出登录</van-button>
     </section>
     <van-cell-group inset>
-      <van-cell title="我的订单" value="查看全部" is-link @click="goOrders()" />
-      <van-grid :column-num="4" :border="false">
-        <van-grid-item icon="pending-payment" text="待付款" @click="goOrders('pending')" />
-        <van-grid-item icon="logistics" text="待收货" @click="goOrders('shipped')" />
-        <van-grid-item icon="comment-o" text="待评价" @click="goOrders('completed')" />
-        <van-grid-item icon="after-sale" text="售后" @click="goOrders('aftersale')" />
+      <van-cell title="我的订单" value-class="all-orders-link" center is-link @click="goOrders()">
+        <template #value>
+          <span>查看全部</span>
+          <van-badge v-if="orderCounts && orderCounts.total > 0" class="all-orders-count" :content="orderCounts.total" />
+        </template>
+      </van-cell>
+      <van-grid :column-num="orderShortcuts.length" :border="false">
+        <van-grid-item
+          v-for="shortcut in orderShortcuts"
+          :key="shortcut.status"
+          :icon="shortcut.icon"
+          :text="shortcut.text"
+          :badge="orderCounts?.byStatus[shortcut.status] || undefined"
+          @click="goOrders(shortcut.status)"
+        />
       </van-grid>
     </van-cell-group>
     <van-cell-group inset class="profile-tools">
@@ -70,6 +101,16 @@ function previewAvatar() {
 </template>
 
 <style scoped>
+:deep(.all-orders-link) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.all-orders-count {
+  transform: none;
+}
 .profile-header .avatar img {
   width: 100%;
   height: 100%;

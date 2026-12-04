@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import http from "../lib/http";
 import AftersaleForm from "../components/AftersaleForm.vue";
-import { canApplyAftersale, orderStatuses as statusMap, type Order } from "../lib/orders";
+import { canApplyAftersale, fetchOrderCounts, orderStatuses as statusMap, type Order, type OrderCounts } from "../lib/orders";
 import { errMsg } from "../lib/errmsg";
 
 const route = useRoute();
@@ -18,6 +18,8 @@ let requestVersion = 0;
 const aftersaleOrder = ref<Order | null>(null);
 const page = ref(1);
 const total = ref(0);
+const orderCounts = ref<OrderCounts>();
+let countsRequest: AbortController | undefined;
 const finished = computed(() => orders.value.length >= total.value);
 
 const tabs = [
@@ -73,11 +75,34 @@ async function loadMore() {
   }
 }
 
+async function loadOrderCounts() {
+  countsRequest?.abort();
+  const controller = new AbortController();
+  countsRequest = controller;
+  try {
+    orderCounts.value = await fetchOrderCounts(controller.signal);
+  } catch {
+    // The active tab still loads its orders independently.
+  }
+}
+
+function refreshOrders() {
+  void loadOrders();
+  void loadOrderCounts();
+}
+
+function tabCount(status: string): number | undefined {
+  const counts = orderCounts.value;
+  if (!counts) return;
+  const count = status ? counts.byStatus[status] : counts.total;
+  return count || undefined;
+}
+
 async function changeStatus(order: Order, status: string, text: string) {
   try {
     await http.put("/api/orders/" + order.id + "/status", { status });
     showToast(text + "成功");
-    loadOrders();
+    refreshOrders();
   } catch (e) {
     showToast(errMsg(e, "操作失败，请稍后重试"));
   }
@@ -96,17 +121,21 @@ watch(() => route.query.status, () => {
   active.value = Math.max(0, idx);
 }, { immediate: true });
 watch(active, loadOrders, { immediate: true });
-onUnmounted(() => { requestVersion++; });
+onMounted(loadOrderCounts);
+onUnmounted(() => {
+  requestVersion++;
+  countsRequest?.abort();
+});
 </script>
 
 <template>
   <div class="sub-page">
     <van-nav-bar title="我的订单" left-arrow @click-left="$router.back()" />
     <van-tabs v-model:active="active" sticky>
-      <van-tab v-for="tab in tabs" :key="tab.title" :title="tab.title" />
+      <van-tab v-for="tab in tabs" :key="tab.title" :title="tab.title" :badge="tabCount(tab.name)" />
     </van-tabs>
     <div v-if="loading" class="loading"><van-loading color="#ff4d67" /></div>
-    <van-empty v-else-if="loadError" :description="loadError"><van-button type="primary" @click="loadOrders">重新加载</van-button></van-empty>
+    <van-empty v-else-if="loadError" :description="loadError"><van-button type="primary" @click="refreshOrders">重新加载</van-button></van-empty>
     <van-empty v-else-if="!orders.length" description="暂无相关订单" />
     <template v-else>
       <van-cell-group v-for="order in orders" :key="order.id" inset class="order-card">
@@ -129,6 +158,6 @@ onUnmounted(() => { requestVersion++; });
         <van-button size="small" plain :loading="loadingMore" @click="loadMore">加载更多</van-button>
       </div>
     </template>
-    <AftersaleForm :order="aftersaleOrder" @close="aftersaleOrder = null" @submitted="loadOrders" />
+    <AftersaleForm :order="aftersaleOrder" @close="aftersaleOrder = null" @submitted="refreshOrders" />
   </div>
 </template>
