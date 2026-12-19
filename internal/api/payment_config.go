@@ -95,7 +95,7 @@ func readAlipayConfig(path string, required bool, lookup func(string) (string, b
 		if len(data) == 0 || data[0] != '{' || decoder.Decode(&file) != nil {
 			return alipayConfig{}, false, fmt.Errorf("支付宝配置文件 %s 格式错误，请检查 JSON 字段和类型", path)
 		}
-		var extra any
+		var extra json.RawMessage
 		if err := decoder.Decode(&extra); err != io.EOF {
 			return alipayConfig{}, false, fmt.Errorf("支付宝配置文件 %s 只能包含一个 JSON 对象", path)
 		}

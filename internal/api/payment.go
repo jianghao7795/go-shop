@@ -31,19 +31,20 @@ func markPaid(db *gorm.DB, orderID uint, tradeNo string) error {
 	var order model.Order
 	err := db.Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
-		paid := map[string]any{"status": model.OrderStatusPaid, "trade_no": tradeNo, "pay_method": "alipay", "paid_at": &now}
+		paid := model.Order{Status: model.OrderStatusPaid, TradeNo: tradeNo, PayMethod: "alipay", PaidAt: &now}
 		// Claim with a write before reading so concurrent notifications serialize on the order.
-		r := tx.Model(&model.Order{}).Where("id = ? AND status = ?", orderID, model.OrderStatusPending).Updates(paid)
+		r := tx.Model(&model.Order{}).Where("id = ? AND status = ?", orderID, model.OrderStatusPending).
+			Select("Status", "TradeNo", "PayMethod", "PaidAt").Updates(paid)
 		if r.Error != nil {
 			return r.Error
 		}
 		if r.RowsAffected == 0 {
 			// A late payment on a cancelled order must remain visible and refundable.
-			paid["status"] = model.OrderStatusAftersale
-			paid["aftersale_type"] = "refund_only"
-			paid["aftersale_status"] = "requested"
-			paid["aftersale_reason"] = "订单取消后收到支付款项，请原路退款"
-			paid["aftersale_previous_status"] = model.OrderStatusCancelled
+			paid.Status = model.OrderStatusAftersale
+			paid.AftersaleType = "refund_only"
+			paid.AftersaleStatus = "requested"
+			paid.AftersaleReason = "订单取消后收到支付款项，请原路退款"
+			paid.AftersalePreviousStatus = model.OrderStatusCancelled
 			return tx.Model(&model.Order{}).Where("id = ? AND status = ?", orderID, model.OrderStatusCancelled).Updates(paid).Error
 		}
 		if err := tx.First(&order, orderID).Error; err != nil {
@@ -71,8 +72,9 @@ func markPaid(db *gorm.DB, orderID uint, tradeNo string) error {
 			}
 		}
 		if !unavailable && order.UserCouponID > 0 {
+			used := model.UserCoupon{Status: model.UserCouponStatusUsed, UsedOrderNo: order.OrderNo, UsedAt: &now}
 			r := tx.Model(&model.UserCoupon{}).Where("id = ? AND user_id = ? AND status = ?", order.UserCouponID, order.UserID, model.UserCouponStatusUnused).
-				Updates(map[string]any{"status": model.UserCouponStatusUsed, "used_order_no": order.OrderNo, "used_at": &now})
+				Select("Status", "UsedOrderNo", "UsedAt").Updates(used)
 			if r.Error != nil {
 				return r.Error
 			}
@@ -82,7 +84,11 @@ func markPaid(db *gorm.DB, orderID uint, tradeNo string) error {
 			if err := tx.RollbackTo("inventory").Error; err != nil {
 				return err
 			}
-			return tx.Model(&order).Updates(map[string]any{"status": model.OrderStatusAftersale, "aftersale_type": "refund_only", "aftersale_status": "requested", "aftersale_previous_status": model.OrderStatusPending, "aftersale_reason": "支付成功，但库存或优惠券不可用，请原路退款"}).Error
+			updates := model.Order{
+				Status: model.OrderStatusAftersale, AftersaleType: "refund_only", AftersaleStatus: "requested",
+				AftersalePreviousStatus: model.OrderStatusPending, AftersaleReason: "支付成功，但库存或优惠券不可用，请原路退款",
+			}
+			return tx.Model(&order).Select("Status", "AftersaleType", "AftersaleStatus", "AftersalePreviousStatus", "AftersaleReason").Updates(updates).Error
 		}
 		for _, it := range order.Items {
 			if it.ProductID > 0 && it.Quantity > 0 {

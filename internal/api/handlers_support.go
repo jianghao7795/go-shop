@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -88,7 +87,8 @@ func createSupport(db *gorm.DB) gin.HandlerFunc {
 			if err := appendSupportAutoReply(tx, &ticket, req.Content); err != nil {
 				return err
 			}
-			return tx.Model(&ticket).Updates(map[string]any{"mode": ticket.Mode, "human_requested_at": ticket.HumanRequestedAt}).Error
+			updates := model.SupportTicket{Mode: ticket.Mode, HumanRequestedAt: ticket.HumanRequestedAt}
+			return tx.Model(&ticket).Select("Mode", "HumanRequestedAt").Updates(updates).Error
 		})
 		if err != nil {
 			c.JSON(500, gin.H{"message": "提交失败，请稍后重试"})
@@ -183,7 +183,8 @@ func replySupport(db *gorm.DB, hub *notificationHub, staff bool) gin.HandlerFunc
 			if req.Close {
 				ticket.Status = "closed"
 			}
-			return tx.Model(&ticket).Updates(map[string]any{"status": ticket.Status, "mode": ticket.Mode, "human_requested_at": ticket.HumanRequestedAt, "updated_at": time.Now()}).Error
+			updates := model.SupportTicket{Status: ticket.Status, Mode: ticket.Mode, HumanRequestedAt: ticket.HumanRequestedAt}
+			return tx.Model(&ticket).Select("Status", "Mode", "HumanRequestedAt").Updates(updates).Error
 		})
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(404, gin.H{"message": "咨询不存在"})

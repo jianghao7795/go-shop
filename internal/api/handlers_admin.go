@@ -240,24 +240,33 @@ func adminUpdateProduct(db *gorm.DB) gin.HandlerFunc {
 		if !dbRequired(c, db) {
 			return
 		}
-		updates := map[string]any{"name": p.Name, "description": p.Description, "price": p.Price, "original_price": p.OriginalPrice, "emoji": p.Emoji, "color": p.Color, "category": p.Category}
+		updates := model.Product{
+			Name: p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
+			Emoji: p.Emoji, Color: p.Color, Category: p.Category,
+		}
+		// Select includes explicit zero values. Add optional fields only when supplied.
+		fields := []string{"Name", "Description", "Price", "OriginalPrice", "Emoji", "Color", "Category"}
 		if p.Detail != nil {
-			updates["detail"] = sanitizeProductDetail(*p.Detail)
+			updates.Detail = sanitizeProductDetail(*p.Detail)
+			fields = append(fields, "Detail")
 		}
 		if p.OnShelf != nil {
-			updates["on_shelf"] = *p.OnShelf
+			updates.OnShelf = *p.OnShelf
+			fields = append(fields, "OnShelf")
 		}
 		if p.Featured != nil {
-			updates["featured"] = *p.Featured
+			updates.Featured = *p.Featured
+			fields = append(fields, "Featured")
 		}
 		if p.Stock != nil {
-			updates["stock"] = *p.Stock
+			updates.Stock = *p.Stock
+			fields = append(fields, "Stock")
 		}
 		if err := db.First(&model.Product{}, id).Error; err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"message": "商品不存在"})
 			return
 		}
-		if err := db.Model(&model.Product{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		if err := db.Model(&model.Product{}).Where("id = ?", id).Select(fields).Updates(updates).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"message": "更新失败"})
 			return
 		}
@@ -417,12 +426,13 @@ func adminUpdateCategory(db *gorm.DB) gin.HandlerFunc {
 			c.JSON(http.StatusConflict, gin.H{"message": "分类 key 已存在"})
 			return
 		}
-		updates := map[string]any{"key": p.Key, "name": p.Name, "icon": p.Icon, "note": p.Note}
+		updates := model.Category{Key: p.Key, Name: p.Name, Icon: p.Icon, Note: p.Note}
 		if err := db.First(&model.Category{}, id).Error; err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"message": "分类不存在"})
 			return
 		}
-		if err := db.Model(&model.Category{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		if err := db.Model(&model.Category{}).Where("id = ?", id).
+			Select("Key", "Name", "Icon", "Note").Updates(updates).Error; err != nil {
 			if isDuplicateKey(err) {
 				c.JSON(http.StatusConflict, gin.H{"message": "分类 key 已存在"})
 				return
@@ -684,12 +694,16 @@ func adminUpdateCoupon(db *gorm.DB) gin.HandlerFunc {
 		if !dbRequired(c, db) {
 			return
 		}
-		updates := map[string]any{"title": p.Title, "amount": p.Amount, "min_amount": p.MinAmount, "condition": p.Condition, "start_at": startAt, "end_at": endAt}
+		updates := model.Coupon{
+			Title: p.Title, Amount: p.Amount, MinAmount: p.MinAmount,
+			Condition: p.Condition, StartAt: startAt, EndAt: endAt,
+		}
 		if err := db.First(&model.Coupon{}, id).Error; err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"message": "优惠券不存在"})
 			return
 		}
-		if err := db.Model(&model.Coupon{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		if err := db.Model(&model.Coupon{}).Where("id = ?", id).
+			Select("Title", "Amount", "MinAmount", "Condition", "StartAt", "EndAt").Updates(updates).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"message": "更新失败"})
 			return
 		}

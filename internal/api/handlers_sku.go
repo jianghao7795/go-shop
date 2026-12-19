@@ -47,7 +47,8 @@ func adminUpdateSku(db *gorm.DB) gin.HandlerFunc {
 			c.JSON(404, gin.H{"message": "规格不存在"})
 			return
 		}
-		if db.Model(&sku).Updates(map[string]any{"specs": strings.TrimSpace(req.Specs), "price": req.Price, "stock": req.Stock}).Error != nil {
+		updates := model.ProductSku{Specs: strings.TrimSpace(req.Specs), Price: req.Price, Stock: req.Stock}
+		if db.Model(&sku).Select("Specs", "Price", "Stock").Updates(updates).Error != nil {
 			c.JSON(500, gin.H{"message": "更新失败"})
 			return
 		}

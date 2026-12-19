@@ -30,7 +30,9 @@ func migrateOrderLifecycle(db *gorm.DB) error {
 		if err := tx.Model(&model.Order{}).Where("lifecycle_version = 0 AND status = ?", model.OrderStatusPending).Update("payment_started", true).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&model.Order{}).Where("lifecycle_version = 0 AND status = ? AND (aftersale_status IS NULL OR aftersale_status = '')", model.OrderStatusAftersale).Updates(map[string]any{"aftersale_type": "refund_only", "aftersale_status": "requested", "aftersale_reason": "历史售后订单，请核实支付和退货情况"}).Error; err != nil {
+		legacyAftersale := model.Order{AftersaleType: "refund_only", AftersaleStatus: "requested", AftersaleReason: "历史售后订单，请核实支付和退货情况"}
+		if err := tx.Model(&model.Order{}).Where("lifecycle_version = 0 AND status = ? AND (aftersale_status IS NULL OR aftersale_status = '')", model.OrderStatusAftersale).
+			Select("AftersaleType", "AftersaleStatus", "AftersaleReason").Updates(legacyAftersale).Error; err != nil {
 			return err
 		}
 		return tx.Model(&model.Order{}).Where("lifecycle_version = 0").Update("lifecycle_version", 1).Error
@@ -350,7 +352,9 @@ func finishRefund(db *gorm.DB, id uint) (model.Order, error) {
 			}
 		}
 		if o.UserCouponID > 0 {
-			if err := tx.Model(&model.UserCoupon{}).Where("id = ? AND used_order_no = ?", o.UserCouponID, o.OrderNo).Updates(map[string]any{"status": model.UserCouponStatusUnused, "used_order_no": "", "used_at": nil}).Error; err != nil {
+			unused := model.UserCoupon{Status: model.UserCouponStatusUnused}
+			if err := tx.Model(&model.UserCoupon{}).Where("id = ? AND used_order_no = ?", o.UserCouponID, o.OrderNo).
+				Select("Status", "UsedOrderNo", "UsedAt").Updates(unused).Error; err != nil {
 				return err
 			}
 		}

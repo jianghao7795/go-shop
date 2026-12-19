@@ -29,6 +29,17 @@ type tableStatus struct {
 	Rows   int64  `json:"rows"`
 }
 
+type migrationReport struct {
+	Target              string        `json:"target"`
+	MySQLVersion        string        `json:"mysqlVersion"`
+	Tables              []tableStatus `json:"tables"`
+	Applied             bool          `json:"applied"`
+	BackupTable         string        `json:"backupTable"`
+	CartUniqueIndex     bool          `json:"cartUniqueIndex"`
+	DuplicateCartGroups int64         `json:"duplicateCartGroups"`
+	InvalidCartRows     int64         `json:"invalidCartRows"`
+}
+
 func main() {
 	flag.Parse()
 	if err := run(); err != nil {
@@ -112,8 +123,15 @@ func run() error {
 			return err
 		}
 	}
-	result := map[string]any{"target": cfg.Addr + "/" + cfg.DBName, "mysqlVersion": version, "tables": tables,
-		"applied": *apply, "backupTable": backup,
-		"cartUniqueIndex": db.Migrator().HasIndex(&model.CartItem{}, "idx_cart_line"), "duplicateCartGroups": duplicates, "invalidCartRows": invalid}
+	result := migrationReport{
+		Target:              cfg.Addr + "/" + cfg.DBName,
+		MySQLVersion:        version,
+		Tables:              tables,
+		Applied:             *apply,
+		BackupTable:         backup,
+		CartUniqueIndex:     db.Migrator().HasIndex(&model.CartItem{}, "idx_cart_line"),
+		DuplicateCartGroups: duplicates,
+		InvalidCartRows:     invalid,
+	}
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
