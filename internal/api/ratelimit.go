@@ -104,17 +104,20 @@ func (f *fallbackLimiter) Allow(ip string) bool {
 
 // newFallbackLimiter 组装 Redis 限流与内存兜底：Redis 可用走 Redis，否则内存。
 func newFallbackLimiter(client *redisx.Client, keyPrefix string, window time.Duration, limit int) Limiter {
+	logger := logx.L()
 	return &fallbackLimiter{
 		redis:     newRedisLimiter(client, keyPrefix, window, limit),
 		memory:    newRateLimiter(window, limit),
 		available: client.Available,
-		logErr:    newThrottledErrLogger(time.Now, 10*time.Second, logx.L().Warnf),
+		logErr: newThrottledErrLogger(time.Now, 10*time.Second, func(err error) {
+			logger.Warnf("redis rate limiter error, falling back to in-memory: %v", err)
+		}),
 	}
 }
 
 // newThrottledErrLogger 返回限频的错误日志函数：同一 period 内最多记录一条，
 // 避免 Redis 宕机期间每个请求都刷一条 warn。
-func newThrottledErrLogger(now func() time.Time, period time.Duration, logf func(string, ...any)) func(err error) {
+func newThrottledErrLogger(now func() time.Time, period time.Duration, logErr func(error)) func(error) {
 	var mu sync.Mutex
 	var last time.Time
 	return func(err error) {
@@ -123,7 +126,7 @@ func newThrottledErrLogger(now func() time.Time, period time.Duration, logf func
 		t := now()
 		if t.Sub(last) >= period {
 			last = t
-			logf("redis rate limiter error, falling back to in-memory: %v", err)
+			logErr(err)
 		}
 	}
 }

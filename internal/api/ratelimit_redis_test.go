@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -128,8 +127,9 @@ func TestFallbackLimiterLogsOnRedisError(t *testing.T) {
 func TestThrottledErrLogger(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var msgs []string
-	logf := func(format string, args ...any) { msgs = append(msgs, fmt.Sprintf(format, args...)) }
-	l := newThrottledErrLogger(func() time.Time { return now }, time.Minute, logf)
+	l := newThrottledErrLogger(func() time.Time { return now }, time.Minute, func(err error) {
+		msgs = append(msgs, err.Error())
+	})
 
 	l(errors.New("a"))
 	l(errors.New("b")) // 同一窗口内应被限频

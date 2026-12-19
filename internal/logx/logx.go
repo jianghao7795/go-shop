@@ -99,22 +99,8 @@ func (l *Logger) Fatalf(format string, args ...any) {
 	l.logger.Fatal().Msgf(format, args...)
 }
 
-func (l *Logger) Infow(message string, keyValues ...any) {
-	addFields(l.logger.Info(), keyValues...).Msg(message)
-}
-
-func addFields(event *zerolog.Event, keyValues ...any) *zerolog.Event {
-	for i := 0; i+1 < len(keyValues); i += 2 {
-		key, ok := keyValues[i].(string)
-		if !ok {
-			key = "field"
-		}
-		event = event.Interface(key, keyValues[i+1])
-	}
-	if len(keyValues)%2 != 0 {
-		event = event.Interface("field", keyValues[len(keyValues)-1])
-	}
-	return event
+func (l *Logger) Info() *zerolog.Event {
+	return l.logger.Info()
 }
 
 func L() *Logger {

@@ -15,13 +15,13 @@ func RequestLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		c.Next()
-		logx.L().Infow("http request",
-			"method", c.Request.Method,
-			"path", c.Request.URL.Path,
-			"status", c.Writer.Status(),
-			"latency_ms", float64(time.Since(start).Microseconds())/1000.0,
-			"ip", c.ClientIP(),
-		)
+		logx.L().Info().
+			Str("method", c.Request.Method).
+			Str("path", c.Request.URL.Path).
+			Int("status", c.Writer.Status()).
+			Float64("latency_ms", float64(time.Since(start).Microseconds())/1000.0).
+			Str("ip", c.ClientIP()).
+			Msg("http request")
 	}
 }
 
