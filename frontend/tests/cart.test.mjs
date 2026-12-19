@@ -66,6 +66,7 @@ function fixture(seed = {}) {
     async post(url, body, config) {
       body = clone(body);
       state.requests.push({ method: "POST", url, body, config: clone(config) });
+      if (url === "/api/logout") return state.hooks.logout ? state.hooks.logout() : { status: 204 };
       if (url.endsWith("preview")) return { data: body.map(view) };
       if (state.hooks.checkout) return state.hooks.checkout(body, config);
       throw new Error("Unexpected checkout");
@@ -104,6 +105,34 @@ after(async () => {
   // work before the global browser objects are restored.
   await window.happyDOM.abort();
   for (const [name, descriptor] of originals) { if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name]; }
+});
+
+test("manual logout keeps the original bearer and a delayed response preserves the next session", async () => {
+  const f = fixture();
+  const delivery = deferred();
+  f.state.hooks.logout = () => delivery.promise;
+  f.user.setAuth("first-token", "alice");
+  const audit = f.user.logout();
+  assert.equal(f.user.isLoggedIn, false);
+  assert.equal(await f.user.logout(), false);
+  f.user.setAuth("second-token", "bob");
+  delivery.resolve({ status: 204 });
+  assert.equal(await audit, true);
+  assert.equal(f.user.token, "second-token");
+  const sent = f.state.requests.filter(r => r.url === "/api/logout");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].config.headers.Authorization, "Bearer first-token");
+});
+
+test("offline logout clears local credentials and automatic cleanup sends no logout", async () => {
+  const f = fixture();
+  f.state.hooks.logout = async () => { throw new Error("offline"); };
+  f.user.setAuth("first-token", "alice");
+  assert.equal(await f.user.logout(), false);
+  assert.equal(f.saved.has("shop_token"), false);
+  f.user.setAuth("expired-token", "bob");
+  f.user.clearSession();
+  assert.equal(f.state.requests.filter(r => r.url === "/api/logout").length, 1);
 });
 
 test("logout and account changes isolate local and remote carts", async () => {

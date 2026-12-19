@@ -3,9 +3,11 @@ import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { showToast } from "vant";
 import http from "../lib/http";
+import { httpErrorResponse } from "../lib/errmsg";
 
 const router = useRouter();
 const username = ref<string>("");
+const mobile = ref("");
 const password = ref<string>("");
 const confirm = ref<string>("");
 const loading = ref(false);
@@ -36,13 +38,12 @@ async function onSubmit() {
   }
   loading.value = true;
   try {
-    await http.post("/api/register", { username: username.value, password: password.value });
+    await http.post("/api/register", { username: username.value, password: password.value, mobile: mobile.value.trim() });
     showToast("注册成功，请登录");
     router.replace({ name: "login", query: { username: username.value } });
   } catch (err) {
-    const e = err as any;
-    if (e?.response) showToast(e.response.data?.message || "注册失败");
-    else showToast("注册服务暂不可用，请稍后重试");
+    const response = httpErrorResponse(err);
+    showToast(response ? response.message || "注册失败" : "注册服务暂不可用，请稍后重试");
   } finally {
     loading.value = false;
   }
@@ -58,6 +59,7 @@ async function onSubmit() {
       <van-form @submit="onSubmit">
         <van-cell-group inset>
           <van-field v-model="username" name="username" label="用户名" placeholder="请输入用户名" clearable :rules="[{ required: true, message: '请输入用户名' }]" />
+          <van-field v-model.trim="mobile" name="mobile" type="tel" autocomplete="tel-national" label="手机号" placeholder="选填，可用于登录" maxlength="11" clearable :rules="[{ validator: (v: string) => !v || /^1[3-9]\d{9}$/.test(v), message: '请输入 11 位手机号' }]" />
           <van-field v-model="password" type="password" name="password" label="密码" placeholder="6-20位，含字母和数字" clearable :rules="passwordRules" />
           <van-field v-model="confirm" type="password" name="confirm" label="确认密码" placeholder="请再次输入密码" clearable :rules="[{ required: true, message: '请再次输入密码' }]" />
         </van-cell-group>

@@ -13,6 +13,7 @@ const router = createRouter({
     { path: "/profile/edit", name: "profile-edit", component: () => import("../views/ProfileEditView.vue"), meta: { title: "编辑资料", hideTabbar: true, requiresAuth: true } },
     { path: "/product/:id", name: "product-detail", component: () => import("../views/ProductDetailView.vue"), meta: { title: "商品详情", hideTabbar: true } },
     { path: "/login", name: "login", component: () => import("../views/LoginView.vue"), meta: { title: "登录", hideTabbar: true } },
+    { path: "/reset-password", name: "reset-password", component: () => import("../views/ResetPasswordView.vue"), meta: { title: "重置密码", hideTabbar: true } },
     { path: "/register", name: "register", component: () => import("../views/RegisterView.vue"), meta: { title: "注册", hideTabbar: true } },
     { path: "/orders", name: "orders", component: () => import("../views/OrderListView.vue"), meta: { title: "我的订单", hideTabbar: true, requiresAuth: true } },
     { path: "/orders/:id", name: "order-detail", component: () => import("../views/OrderDetailView.vue"), meta: { title: "订单详情", hideTabbar: true, requiresAuth: true } },

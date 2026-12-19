@@ -35,9 +35,10 @@ function goLogin() {
   router.push({ name: "login", query: { redirect: "/profile" } });
 }
 
-function logout() {
-  userStore.logout();
-  showToast("已退出登录");
+async function logout() {
+  if (!userStore.isLoggedIn) return;
+  const recorded = await userStore.logout();
+  if (!userStore.isLoggedIn) showToast(recorded ? "已退出登录" : "已退出此设备，服务器尚未确认登录凭证失效");
 }
 
 function goOrders(status = "") {
