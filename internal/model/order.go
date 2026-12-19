@@ -50,6 +50,9 @@ type Order struct {
 	PayMethod               string           `json:"payMethod" gorm:"size:16"`
 	PaidAt                  *time.Time       `json:"paidAt"`
 	PaymentStarted          bool             `json:"-"`
+	PaymentGatewayUntil     int64            `json:"-" gorm:"not null;default:0"`
+	PaymentClosing          bool             `json:"-" gorm:"not null;default:false"`
+	PaymentQR               string           `json:"-" gorm:"type:text"`
 	StockDeducted           bool             `json:"-"`
 	LifecycleVersion        int              `json:"-" gorm:"default:0"`
 	Carrier                 string           `json:"carrier" gorm:"size:64"`

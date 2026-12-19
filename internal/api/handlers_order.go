@@ -3,7 +3,6 @@ package api
 import (
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -346,56 +345,21 @@ func payOrder(db *gorm.DB, payer alipayPayer, payDisabled string) gin.HandlerFun
 			c.JSON(http.StatusServiceUnavailable, gin.H{"message": msg})
 			return
 		}
-		id, err := strconv.Atoi(c.Param("id"))
-		if err != nil {
+		id, err := strconv.ParseUint(c.Param("id"), 10, strconv.IntSize)
+		if err != nil || id == 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"message": "无效的订单"})
 			return
 		}
-		var order model.Order
-		if db.Where("id = ? AND user_id = ?", id, currentUser(c)).First(&order).Error != nil {
+		order, err := preparePayment(c.Request.Context(), db, payer, uint(id), currentUser(c))
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"message": "订单不存在"})
 			return
 		}
-		if order.Status != model.OrderStatusPending {
-			c.JSON(http.StatusBadRequest, gin.H{"message": "订单状态不可支付"})
-			return
-		}
-		if time.Since(order.CreatedAt) >= paymentWindow {
-			c.JSON(400, gin.H{"message": "订单已超过付款期限，请重新下单"})
-			return
-		}
-		// Persist the attempt before contacting the gateway. A remote precreate may
-		// succeed even if its response times out; reconciliation must still check it.
-		attempt := db.Model(&model.Order{}).Where("id = ? AND status = ?", order.ID, model.OrderStatusPending).Update("payment_started", true)
-		if attempt.Error != nil {
-			c.JSON(500, gin.H{"message": "支付请求保存失败，请重试"})
-			return
-		}
-		if attempt.RowsAffected == 0 {
-			c.JSON(409, gin.H{"message": "订单状态已变化，请刷新"})
-			return
-		}
-		var qrCode string
-		_, err = changeOrder(db, order.ID, nil, func(tx *gorm.DB, o *model.Order) error {
-			if o.Status != model.OrderStatusPending {
-				return fmt.Errorf("订单状态不可支付")
-			}
-			if time.Since(o.CreatedAt) >= paymentWindow {
-				return fmt.Errorf("订单已超过付款期限")
-			}
-			var err error
-			qrCode, err = payer.PreCreate(c.Request.Context(), o.OrderNo, o.Amount.YuanString(), "订单 "+o.OrderNo)
-			if err == nil {
-				o.PaymentStarted = true
-			}
-			return err
-		})
 		if err != nil {
-			logx.L().Errorf("alipay precreate failed: order %s: %v", order.OrderNo, err)
-			c.JSON(http.StatusBadGateway, gin.H{"message": "支付下单失败，请稍后重试"})
+			writeShopError(c, err)
 			return
 		}
-		qrImage, err := qrCodeDataURL(qrCode)
+		qrImage, err := qrCodeDataURL(order.PaymentQR)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"message": "二维码生成失败"})
 			return

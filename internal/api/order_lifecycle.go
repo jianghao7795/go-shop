@@ -115,25 +115,33 @@ func orderResult(c *gin.Context, o model.Order, err error) {
 }
 
 func cancelPendingOrder(ctx context.Context, db *gorm.DB, payer alipayPayer, id uint, user *string) (model.Order, error) {
-	o, err := changeOrder(db, id, user, func(tx *gorm.DB, o *model.Order) error {
-		if o.Status == model.OrderStatusCancelled {
-			return nil
+	o, err := claimPaymentGateway(ctx, db, id, user, true)
+	if err != nil || o.Status == model.OrderStatusCancelled {
+		return o, err
+	}
+	if closer, ok := payer.(alipayCloser); ok {
+		callCtx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+		err = closer.Close(callCtx, o.OrderNo)
+		cancel()
+		if err != nil {
+			err = fmt.Errorf("支付订单尚未关闭，请刷新支付状态后重试")
 		}
-		if o.Status != model.OrderStatusPending {
-			return fmt.Errorf("订单状态已变化，无法取消")
-		}
-		if closer, ok := payer.(alipayCloser); ok {
-			// Close even after a precreate timeout: the remote trade may exist although the local flag was not committed.
-			if err := closer.Close(ctx, o.OrderNo); err != nil {
-				return fmt.Errorf("支付订单尚未关闭，请刷新支付状态后重试")
-			}
-		} else if o.PaymentStarted {
-			return fmt.Errorf("支付关单服务暂不可用，请稍后重试")
-		}
+	} else if o.PaymentStarted {
+		err = fmt.Errorf("支付关单服务暂不可用，请稍后重试")
+	}
+	updates := map[string]any{}
+	if err == nil {
+		updates["status"] = model.OrderStatusCancelled
+		updates["payment_closing"] = false
+	}
+	if finishErr := finishGatewayCall(ctx, db, o, updates); finishErr != nil {
+		return o, finishErr
+	}
+	if err == nil {
 		o.Status = model.OrderStatusCancelled
-		return nil
-	})
-	if err != nil && o.Status == model.OrderStatusPending && payer != nil {
+		return o, nil
+	}
+	if payer != nil {
 		if status, tradeNo, amount, queryErr := payer.Query(ctx, o.OrderNo); queryErr == nil && (status == alipayStatusSuccess || status == alipayStatusFinished) && alipayAmountMatches(amount, o.Amount) {
 			if paidErr := markPaid(db, id, tradeNo); paidErr != nil {
 				return o, paidErr

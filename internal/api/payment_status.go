@@ -68,7 +68,7 @@ func syncOrderPayment(ctx context.Context, db *gorm.DB, payer alipayPayer, order
 // subsequent orders from being checked. The caller retains the cursor between runs.
 func processPaymentBatch(ctx context.Context, db *gorm.DB, payer alipayPayer, hub *notificationHub, afterID uint, now time.Time) (uint, error) {
 	var orders []model.Order
-	err := db.WithContext(ctx).Where("id > ? AND status = ? AND (payment_started = ? OR created_at <= ?)", afterID, model.OrderStatusPending, true, now.Add(-paymentWindow)).Order("id ASC").Limit(100).Find(&orders).Error
+	err := db.WithContext(ctx).Where("id > ? AND status = ? AND (payment_started = ? OR payment_closing = ? OR created_at <= ?)", afterID, model.OrderStatusPending, true, true, now.Add(-paymentWindow)).Order("id ASC").Limit(100).Find(&orders).Error
 	if err != nil {
 		return afterID, err
 	}
@@ -88,7 +88,7 @@ func processPaymentBatch(ctx context.Context, db *gorm.DB, payer alipayPayer, hu
 		if ctx.Err() != nil {
 			return order.ID, ctx.Err()
 		}
-		if order.Status == model.OrderStatusPending && !now.Before(order.CreatedAt.Add(paymentWindow)) {
+		if order.Status == model.OrderStatusPending && (order.PaymentClosing || !now.Before(order.CreatedAt.Add(paymentWindow))) {
 			updated, err := cancelPendingOrder(ctx, db, payer, order.ID, nil)
 			if err != nil {
 				logx.L().Warnf("expire order %s: %v", order.OrderNo, err)
