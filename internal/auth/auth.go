@@ -3,12 +3,16 @@ package auth
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
-	jwt "github.com/appleboy/gin-jwt/v2"
+	jwt "github.com/appleboy/gin-jwt/v3"
+	"github.com/appleboy/gin-jwt/v3/core"
 	"github.com/gin-gonic/gin"
+	claims "github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
@@ -17,26 +21,50 @@ import (
 	"shop/internal/model"
 )
 
+type loginIdentity struct {
+	Username string
+	Version  uint64
+	SMS      bool
+}
+
+// CompleteSMSLogin issues the same access-token response as a password login after code redemption commits.
+func CompleteSMSLogin(c *gin.Context, mw *jwt.GinJWTMiddleware, user model.User) {
+	token, err := mw.TokenGenerator(c.Request.Context(), loginIdentity{Username: user.Username, Version: user.PasswordVersion, SMS: true})
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "登录服务暂不可用"})
+		return
+	}
+	c.Set("loginUsername", user.Username)
+	mw.LoginResponse(c, token)
+}
+
 type loginRequest struct {
 	Username string `json:"username" binding:"required"`
 	Password string `json:"password" binding:"required"`
 }
 
-// authIdentity 是认证通过后写入 JWT 的身份信息。
-type authIdentity struct {
-	Username string
-}
-
 // findUserByLogin 按「用户名或手机号」查找注册用户。
 func findUserByLogin(db *gorm.DB, identifier string) (*model.User, error) {
 	var user model.User
-	if err := db.Where("username = ?", identifier).First(&user).Error; err == nil {
+	err := db.Where("username = ?", identifier).Take(&user).Error
+	if err == nil {
 		return &user, nil
 	}
-	if err := db.Where("mobile = ?", identifier).First(&user).Error; err == nil {
-		return &user, nil
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
 	}
-	return nil, gorm.ErrRecordNotFound
+	number := strings.TrimSpace(identifier)
+	if number == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var matches []model.User
+	if err := db.Where("mobile = ?", number).Limit(2).Find(&matches).Error; err != nil {
+		return nil, err
+	}
+	if len(matches) != 1 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &matches[0], nil
 }
 
 // resolveJWTSecret 返回用于签名的密钥：已配置则原样使用，否则生成随机密钥，
@@ -64,14 +92,21 @@ func New(db *gorm.DB) (*jwt.GinJWTMiddleware, error) {
 		Timeout:     24 * time.Hour,
 		MaxRefresh:  7 * 24 * time.Hour,
 		IdentityKey: "user",
-		PayloadFunc: func(data any) jwt.MapClaims {
-			switch ident := data.(type) {
-			case authIdentity:
-				return jwt.MapClaims{"user": ident.Username}
-			case string: // 兼容测试用 TokenGenerator(username) 直接以用户名生成 token
-				return jwt.MapClaims{"user": ident}
+		PayloadFunc: func(data any) claims.MapClaims {
+			user, ok := data.(loginIdentity)
+			if !ok {
+				return claims.MapClaims{}
 			}
-			return jwt.MapClaims{}
+			payload := claims.MapClaims{"user": user.Username, "password_version": strconv.FormatUint(user.Version, 10)}
+			payload["jti"] = rand.Text()
+			if user.SMS {
+				payload["amr"] = "sms"
+			}
+			return payload
+		},
+		Authorizer: func(c *gin.Context, data any) bool {
+			username, ok := data.(string)
+			return ok && SessionActive(c, db, username)
 		},
 		Authenticator: func(c *gin.Context) (any, error) {
 			var req loginRequest
@@ -85,16 +120,31 @@ func New(db *gorm.DB) (*jwt.GinJWTMiddleware, error) {
 			if err != nil {
 				return nil, jwt.ErrFailedAuthentication
 			}
-			if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)) != nil {
+			IdentifyLogin(c, user.ID)
+			if user.Status != 1 || bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)) != nil {
 				return nil, jwt.ErrFailedAuthentication
 			}
-			return authIdentity{Username: user.Username}, nil
+			c.Set("loginUsername", user.Username)
+			return loginIdentity{Username: user.Username, Version: user.PasswordVersion}, nil
 		},
 		Unauthorized: func(c *gin.Context, code int, message string) {
+			if c.GetBool(revokedSessionKey) {
+				c.Header("Cache-Control", "no-store")
+				// A retry can acknowledge an already committed logout without entering the handler.
+				if c.Request.Method == http.MethodPost && c.FullPath() == "/api/logout" {
+					c.Status(http.StatusNoContent)
+					return
+				}
+				code, message = http.StatusUnauthorized, "登录已退出，请重新登录"
+			}
 			c.JSON(code, gin.H{"code": code, "message": message})
 		},
-		LoginResponse: func(c *gin.Context, code int, token string, expire time.Time) {
-			c.JSON(http.StatusOK, gin.H{"token": token, "expire": expire})
+		LoginResponse: func(c *gin.Context, token *core.Token) {
+			c.Header("Cache-Control", "no-store")
+			if !commitLogin(c) {
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"username": c.GetString("loginUsername"), "token": token.AccessToken, "expire": time.Unix(token.ExpiresAt, 0).UTC()})
 		},
 	})
 }

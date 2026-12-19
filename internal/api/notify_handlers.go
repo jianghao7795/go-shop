@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"shop/internal/auth"
 	"shop/internal/model"
 )
 
@@ -27,7 +28,7 @@ func tokenFromQuery() gin.HandlerFunc {
 }
 
 // streamNotifications 建立 SSE 长连接，把当前用户的实时通知推给客户端。
-func streamNotifications(hub *notificationHub) gin.HandlerFunc {
+func streamNotifications(hub *notificationHub, db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID := currentUser(c)
 		ch := hub.subscribe(userID)
@@ -45,10 +46,16 @@ func streamNotifications(hub *notificationHub) gin.HandlerFunc {
 		for {
 			select {
 			case n := <-ch:
+				if !auth.SessionActive(c, db, userID) {
+					return
+				}
 				data, _ := json.Marshal(n)
 				c.SSEvent("notification", string(data))
 				c.Writer.Flush()
 			case <-ticker.C:
+				if !auth.SessionActive(c, db, userID) {
+					return
+				}
 				if _, err := c.Writer.Write([]byte(": ping\n\n")); err != nil {
 					return
 				}

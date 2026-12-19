@@ -2,14 +2,13 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
-	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
+	jwt "github.com/golang-jwt/jwt/v5"
 	"gorm.io/gorm"
 	"shop/internal/model"
 )
@@ -137,7 +136,7 @@ func checkoutFixture(t *testing.T) (*gorm.DB, cartCheckoutInput, model.Product) 
 func TestCartCheckoutRetryConsumesOnlySubmittedQuantityOnce(t *testing.T) {
 	db, req, p := checkoutFixture(t)
 	var firstID uint
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		w := cartRequest(t, checkoutCart(db), "alice", "POST", req)
 		requireStatus(t, w, 200)
 		var response struct {
@@ -230,9 +229,9 @@ func TestCartMigrationDeduplicatesBeforeUniqueIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if err := migrateCartLines(db); err != nil {
-			t.Fatal(err)
+			t.Fatal(err, i)
 		}
 	}
 	if err := db.AutoMigrate(&model.CartItem{}); err != nil {
@@ -241,7 +240,7 @@ func TestCartMigrationDeduplicatesBeforeUniqueIndex(t *testing.T) {
 	var rows []model.CartItem
 	db.Find(&rows)
 	if len(rows) != 1 || rows[0].Quantity != 4 {
-		t.Fatal(fmt.Sprintf("migration changed intended quantities: %+v", rows))
+		t.Fatalf("migration changed intended quantities: %+v", rows)
 	}
 	if err := db.Create(&model.CartItem{UserID: "alice", ProductID: 1, Quantity: 1}).Error; err == nil {
 		t.Fatal("duplicate row accepted")

@@ -31,7 +31,7 @@ func Start() {
 	} else if migrateErr := migrateCartLines(db); migrateErr != nil {
 		logx.L().Errorf("cart migration failed: %v", migrateErr)
 		databaseReady = false
-	} else if migrateErr := db.AutoMigrate(&model.Product{}, &model.User{}, &model.Address{}, &model.Order{}, &model.Notification{}, &model.Category{}, &model.Coupon{}, &model.Role{}, &model.UserRole{}, &model.Permission{}, &model.RolePermission{}, &model.Review{}, &model.UserCoupon{}, &model.CartItem{}, &model.CartState{}, &model.CheckoutRequest{}, &model.ProductSku{}, &model.SupportTicket{}, &model.SupportMessage{}); migrateErr != nil {
+	} else if migrateErr := db.AutoMigrate(&model.Product{}, &model.User{}, &model.LoginMobile{}, &model.LoginRecord{}, &smsChallenge{}, &model.Address{}, &model.Order{}, &model.Notification{}, &model.Category{}, &model.Coupon{}, &model.Role{}, &model.UserRole{}, &model.Permission{}, &model.RolePermission{}, &model.Review{}, &model.UserCoupon{}, &model.CartItem{}, &model.CartState{}, &model.CheckoutRequest{}, &model.ProductSku{}, &model.SupportTicket{}, &model.SupportMessage{}); migrateErr != nil {
 		logx.L().Errorf("mysql migration failed: %v", migrateErr)
 		databaseReady = false
 	} else {
@@ -129,7 +129,7 @@ func Start() {
 	} else if payer == nil {
 		payDisabled = "支付未配置"
 	}
-	router.GET("/api/notifications/stream", tokenFromQuery(), jwtMiddleware.MiddlewareFunc(), streamNotifications(hub))
+	router.GET("/api/notifications/stream", tokenFromQuery(), jwtMiddleware.MiddlewareFunc(), streamNotifications(hub, db))
 	rdsCfg := redisx.ConfigFromEnv()
 	rds := redisx.New(rdsCfg)
 	if !rds.Available() {
@@ -139,13 +139,19 @@ func Start() {
 	catalogCache = rds
 	loginLimiter := newFallbackLimiter(rds, "login", time.Minute, 10)
 	registerLimiter := newFallbackLimiter(rds, "register", time.Minute, 10)
-	router.POST("/api/login", rateLimitMiddleware(loginLimiter), jwtMiddleware.LoginHandler)
 	router.POST("/api/register", rateLimitMiddleware(registerLimiter), registerHandler(db))
+	resetLimiter := newFallbackLimiter(rds, "password-reset", time.Minute, 10)
+	router.POST("/api/password/reset", rateLimitMiddleware(resetLimiter), redeemPasswordReset(db))
 	router.POST("/api/pay/alipay/notify", handleAlipayNotify(db, payer))
 	router.POST("/api/cart/preview", previewCart(db))
 
 	protected := router.Group("/api")
 	protected.Use(jwtMiddleware.MiddlewareFunc())
+	sms, smsErr := newSMSService(db, runtimeConfig.SMS)
+	if smsErr != nil {
+		logx.L().Warnf("SMS login disabled: %v", smsErr)
+	}
+	registerLoginRoutes(router, protected, db, sms, jwtMiddleware, loginLimiter, newFallbackLimiter(rds, "sms-send", time.Hour, 30), newFallbackLimiter(rds, "sms-verify", time.Minute, 20))
 	protected.GET("/me", meHandler(db))
 	protected.GET("/support", listSupport(db, false))
 	protected.POST("/support", createSupport(db))
@@ -190,6 +196,7 @@ func Start() {
 	admin.GET("/users", requirePermission(db, "user:manage"), adminListUsers(db))
 	admin.PUT("/users/:id/status", requirePermission(db, "user:manage"), adminUpdateUserStatus(db))
 	admin.PUT("/users/:id/password", requirePermission(db, "user:manage"), adminResetPassword(db))
+	admin.POST("/users/:id/password-reset-code", requirePermission(db, "user:manage"), issuePasswordResetCode(db))
 	// 角色
 	admin.GET("/roles", requirePermission(db, "user:manage"), adminListRoles(db))
 	admin.POST("/roles", requirePermission(db, "user:manage"), adminCreateRole(db))

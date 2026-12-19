@@ -19,6 +19,7 @@ type Config struct {
 	MySQL     MySQLConfig     `yaml:"mysql"`
 	Redis     RedisConfig     `yaml:"redis"`
 	JWT       JWTConfig       `yaml:"jwt"`
+	SMS       SMSConfig       `yaml:"sms"`
 	CORS      CORSConfig      `yaml:"cors"`
 	Alipay    AlipayConfig    `yaml:"alipay"`
 	Simulator SimulatorConfig `yaml:"simulator"`
@@ -44,6 +45,12 @@ type RedisConfig struct {
 
 type JWTConfig struct {
 	Secret string `yaml:"secret"`
+}
+
+type SMSConfig struct {
+	GatewayURL string `yaml:"gateway_url"`
+	Token      string `yaml:"token"`
+	CodeSecret string `yaml:"code_secret"`
 }
 
 type CORSConfig struct {
@@ -159,6 +166,9 @@ func applyEnvironment(cfg *Config) {
 	}
 	setString(&cfg.Server.Port, "API_PORT")
 	setString(&cfg.JWT.Secret, "JWT_SECRET")
+	setString(&cfg.SMS.GatewayURL, "SMS_GATEWAY_URL")
+	setString(&cfg.SMS.Token, "SMS_GATEWAY_TOKEN")
+	setString(&cfg.SMS.CodeSecret, "SMS_CODE_SECRET")
 	if v, ok := os.LookupEnv("CORS_ALLOWED_ORIGINS"); ok {
 		cfg.CORS.AllowedOrigins = v
 	}

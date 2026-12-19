@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"testing"
 
-	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
+	jwt "github.com/golang-jwt/jwt/v5"
 
 	"shop/internal/model"
 )

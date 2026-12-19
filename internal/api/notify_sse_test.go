@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,18 +20,21 @@ import (
 func TestSSEPushEndToEnd(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	authMW, err := auth.New(nil)
+	db := newTestDB(t)
+	if err := db.AutoMigrate(&model.User{}, &model.LoginRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	seedLoginUser(t, db, "admin", "test-password")
+	authMW, err := auth.New(db)
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
 	}
-	token, _, err := authMW.TokenGenerator("admin")
-	if err != nil {
-		t.Fatalf("TokenGenerator: %v", err)
-	}
-
 	hub := newNotificationHub()
 	r := gin.New()
-	r.GET("/api/notifications/stream", tokenFromQuery(), authMW.MiddlewareFunc(), streamNotifications(hub))
+	r.POST("/api/login", authMW.LoginHandler)
+	r.POST("/api/logout", authMW.MiddlewareFunc(), auth.RecordLogout(db))
+	token := loginTestToken(t, r, "admin", "test-password")
+	r.GET("/api/notifications/stream", tokenFromQuery(), authMW.MiddlewareFunc(), streamNotifications(hub, db))
 
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -67,5 +71,13 @@ func TestSSEPushEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(gotData, "测试推送") {
 		t.Fatalf("unexpected data %q", gotData)
+	}
+	if r := authTestRequest(t, r, "POST", "/api/logout", token, nil); r.Code != http.StatusNoContent {
+		t.Fatalf("logout returned %d", r.Code)
+	}
+	notify(nil, hub, "admin", model.NotificationTypeCoupon, "退出后", "测试通知", "")
+	rest, err := io.ReadAll(reader)
+	if err != nil || strings.TrimSpace(string(rest)) != "" {
+		t.Fatalf("stream did not close cleanly after logout: err=%v data=%q", err, rest)
 	}
 }

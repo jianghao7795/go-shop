@@ -7,7 +7,7 @@ mysql:
   host: "192.168.57.47"
   port: "3306"
   user: "root"
-  password: "change-me"
+  password: "123456"
   database: "shop"
 
 redis:
@@ -20,6 +20,16 @@ jwt:
 
 cors:
   allowed_origins: ""
+
+# HTTPS JSON gateway. POST with Authorization: Bearer <token>.
+# Body: {mobile, code, purpose: login|bind, requestId, expiresIn: 300}.
+# Return HTTP 2xx when accepted. Keep codes and payloads out of gateway logs.
+# Set SMS_GATEWAY_URL, SMS_GATEWAY_TOKEN and SMS_CODE_SECRET in deployment.
+# Use a separate random secret of at least 32 bytes, shared by all replicas.
+sms:
+  gateway_url: ""
+  token: ""
+  code_secret: ""
 
 simulator:
   enabled: false

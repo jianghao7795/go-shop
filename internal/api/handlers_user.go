@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"shop/internal/model"
 )
@@ -47,11 +49,40 @@ func validateProfile(p profileUpdate) string {
 	return ""
 }
 
+// Acquire one database key across concurrent registrations and profile updates.
+// Existing users may predate these keys, so check their saved identifiers too.
+func reserveLoginMobile(tx *gorm.DB, number, username string) error {
+	if number == "" {
+		return nil
+	}
+	key := model.LoginMobile{Mobile: number, Username: username}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&key).Error; err != nil {
+		return err
+	}
+	var owner model.LoginMobile
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("mobile = ?", number).Take(&owner).Error; err != nil {
+		return err
+	}
+	conflict := &shopError{http.StatusConflict, "该号码已被其他账号使用"}
+	if owner.Username != username {
+		return conflict
+	}
+	var count int64
+	if err := tx.Model(&model.User{}).Where("(mobile = ? OR username = ?) AND username <> ?", number, number, username).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return conflict
+	}
+	return nil
+}
+
 func registerHandler(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			Username string `json:"username" binding:"required"`
 			Password string `json:"password" binding:"required"`
+			Mobile   string `json:"mobile"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"message": "用户名和密码不能为空"})
@@ -61,8 +92,16 @@ func registerHandler(db *gorm.DB) gin.HandlerFunc {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "数据库不可用，无法注册"})
 			return
 		}
+		req.Mobile = strings.TrimSpace(req.Mobile)
+		if req.Mobile != "" && !mobileRe.MatchString(req.Mobile) {
+			c.JSON(400, gin.H{"message": "请输入正确的 11 位手机号"})
+			return
+		}
 		var count int64
-		db.Model(&model.User{}).Where("username = ?", req.Username).Count(&count)
+		if err := db.Model(&model.User{}).Where("username = ?", req.Username).Count(&count).Error; err != nil {
+			writeShopError(c, err)
+			return
+		}
 		if count > 0 {
 			c.JSON(http.StatusConflict, gin.H{"message": "用户名已存在"})
 			return
@@ -72,8 +111,22 @@ func registerHandler(db *gorm.DB) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"message": "密码加密失败"})
 			return
 		}
-		if err := db.Create(&model.User{Username: req.Username, Password: string(hash)}).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"message": "注册失败，请稍后重试"})
+		err = db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			// Phone-shaped usernames share the same login namespace as mobile numbers.
+			numbers := []string{req.Mobile}
+			if mobileRe.MatchString(req.Username) && req.Username != req.Mobile {
+				numbers = append(numbers, req.Username)
+				sort.Strings(numbers)
+			}
+			for _, number := range numbers {
+				if err := reserveLoginMobile(tx, number, req.Username); err != nil {
+					return err
+				}
+			}
+			return tx.Create(&model.User{Username: req.Username, Password: string(hash), Mobile: req.Mobile}).Error
+		})
+		if err != nil {
+			writeShopError(c, err)
 			return
 		}
 		// 注册即送新人券（券模板中的第一张）。
@@ -116,7 +169,7 @@ func adminResetPassword(db *gorm.DB) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"message": "密码加密失败"})
 			return
 		}
-		if err := db.Model(&model.User{}).Where("id = ?", id).Update("password", string(hash)).Error; err != nil {
+		if err := db.Model(&model.User{}).Where("id = ?", id).Updates(passwordResetChanges(hash)).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"message": "重置失败"})
 			return
 		}
@@ -127,13 +180,14 @@ func adminResetPassword(db *gorm.DB) gin.HandlerFunc {
 // profileJSON 把用户模型转成对外返回的个人资料。
 func profileJSON(user model.User, perms []string) gin.H {
 	return gin.H{
-		"id":          user.ID,
-		"username":    user.Username,
-		"nickname":    user.Nickname,
-		"avatar":      user.Avatar,
-		"mobile":      user.Mobile,
-		"email":       user.Email,
-		"permissions": perms,
+		"id":             user.ID,
+		"username":       user.Username,
+		"nickname":       user.Nickname,
+		"avatar":         user.Avatar,
+		"mobile":         user.Mobile,
+		"mobileVerified": user.MobileVerified,
+		"email":          user.Email,
+		"permissions":    perms,
 	}
 }
 
@@ -160,6 +214,7 @@ func updateProfile(db *gorm.DB) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"message": "请求格式错误"})
 			return
 		}
+		req.Mobile = strings.TrimSpace(req.Mobile)
 		if msg := validateProfile(req); msg != "" {
 			c.JSON(http.StatusBadRequest, gin.H{"message": msg})
 			return
@@ -168,23 +223,24 @@ func updateProfile(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		username := currentUser(c)
-		// 手机号唯一性：非空手机号不能被其他账号占用（保证手机号登录的确定性）。
-		if req.Mobile != "" {
-			var count int64
-			db.Model(&model.User{}).Where("mobile = ? AND username != ?", req.Mobile, username).Count(&count)
-			if count > 0 {
-				c.JSON(http.StatusConflict, gin.H{"message": "手机号已被占用"})
-				return
+		err := db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			var before model.User
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("username = ?", username).First(&before).Error; err != nil {
+				return err
 			}
-		}
-		// 用 map 更新，保证空字符串能真正清空字段（struct 会跳过零值）。
-		if err := db.Model(&model.User{}).Where("username = ?", username).Updates(map[string]any{
-			"nickname": req.Nickname,
-			"avatar":   req.Avatar,
-			"mobile":   req.Mobile,
-			"email":    req.Email,
-		}).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"message": "保存失败，请稍后重试"})
+			if req.Mobile != before.Mobile {
+				if before.MobileVerified {
+					return &shopError{http.StatusConflict, "请通过短信验证更换已验证的手机号"}
+				}
+				if err := changeLoginMobile(tx, &before, req.Mobile, false); err != nil {
+					return err
+				}
+			}
+			updates := model.User{Nickname: req.Nickname, Avatar: req.Avatar, Email: req.Email}
+			return tx.Model(&before).Select("Nickname", "Avatar", "Email").Updates(updates).Error
+		})
+		if err != nil {
+			writeShopError(c, err)
 			return
 		}
 		var user model.User
@@ -194,6 +250,19 @@ func updateProfile(db *gorm.DB) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, profileJSON(user, effectivePermissions(db, username)))
 	}
+}
+
+// The caller holds the user row lock. Rotating the version invalidates every outstanding code for this user.
+func changeLoginMobile(tx *gorm.DB, user *model.User, mobile string, verified bool) error {
+	if err := reserveLoginMobile(tx, mobile, user.Username); err != nil {
+		return err
+	}
+	if user.Mobile != "" && user.Mobile != mobile && user.Mobile != user.Username {
+		if err := tx.Where("mobile = ? AND username = ?", user.Mobile, user.Username).Delete(&model.LoginMobile{}).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Model(user).Updates(map[string]any{"mobile": mobile, "mobile_verified": verified, "mobile_version": gorm.Expr("mobile_version + 1")}).Error
 }
 
 // saveImage 校验并保存上传图片到 dir，返回可访问的相对 URL；失败时已写好响应并返回 false。

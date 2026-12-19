@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	jwt "github.com/appleboy/gin-jwt/v2"
+	jwt "github.com/appleboy/gin-jwt/v3"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
