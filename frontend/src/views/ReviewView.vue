@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Rate, showToast } from "vant";
 import http from "../lib/http";
+import { httpErrorResponse } from "../lib/errmsg";
 
 interface OrderItem { productId: number; name: string; emoji: string; color: string; }
 interface Order { id: number; orderNo: string; status: string; items: OrderItem[]; }
@@ -50,9 +51,8 @@ async function submit() {
     showToast("评价成功");
     router.replace("/orders");
   } catch (err) {
-    const e = err as any;
-    if (e?.response) showToast(e.response.data?.message || "评价失败");
-    else showToast("评价服务暂不可用");
+    const response = httpErrorResponse(err);
+    showToast(response ? response.message || "评价失败" : "评价服务暂不可用");
   } finally {
     submitting.value = false;
   }

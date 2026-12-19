@@ -7,7 +7,7 @@ import { useUserStore } from "./user";
 export interface AppNotification {
   id: number;
   userId: string;
-  type: "order" | "coupon";
+  type: "order" | "coupon" | "support";
   title: string;
   content: string;
   orderNo: string;
@@ -25,7 +25,7 @@ export const useNotificationStore = defineStore("notification", () => {
 
   async function fetchList() {
     try {
-      const res = await http.get("/api/notifications");
+      const res = await http.get<AppNotification[]>("/api/notifications");
       items.value = res.data;
     } catch { /* 忽略加载失败 */ }
   }

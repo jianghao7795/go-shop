@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { Picker, showConfirmDialog, showToast, Switch } from "vant";
+import { Picker, showConfirmDialog, showToast, Switch, type PickerOption } from "vant";
 import http from "../../lib/http";
 import { errMsg } from "../../lib/errmsg";
 import RichEditor from "../../components/RichEditor.vue";
+import type { ShopSku } from "../../stores/shop";
 
 interface Product {
   id: number;
@@ -49,7 +50,7 @@ const EMOJIS = [
 ];
 const editingId = ref<number | null>(null);
 const detailEditor = ref<{ getHtml: () => string }>();
-const skus = ref<any[]>([]);
+const skus = ref<ShopSku[]>([]);
 const newSku = reactive({ specs: "", price: "", stock: "" });
 const editingSku = ref(0);
 const skuSaving = ref(false);
@@ -134,7 +135,7 @@ function openCreate() {
 
 async function loadSkus(productId: number) {
   try {
-    const res = await http.get("/api/admin/products/" + productId + "/skus");
+    const res = await http.get<ShopSku[]>("/api/admin/products/" + productId + "/skus");
     if (editingId.value !== productId) return;
     skus.value = res.data || [];
     editingSku.value = 0;
@@ -166,12 +167,12 @@ async function addSku() {
   } finally { skuSaving.value = false; }
 }
 
-function editSku(sku: any) {
+function editSku(sku: ShopSku) {
   editingSku.value = sku.id;
   Object.assign(newSku, { specs: sku.specs, price: String(sku.price), stock: String(sku.stock) });
 }
 
-async function deleteSku(sku: any) {
+async function deleteSku(sku: ShopSku) {
   if (!editingId.value) return;
   try {
     await http.delete("/api/admin/skus/" + sku.id);
@@ -291,8 +292,9 @@ async function remove(p: Product) {
   }
 }
 
-function onCategoryConfirm({ selectedOptions }: { selectedOptions: any[] }) {
-  form.category = selectedOptions[0]?.value || "";
+function onCategoryConfirm({ selectedOptions }: { selectedOptions: PickerOption[] }) {
+  const value = selectedOptions[0]?.value;
+  form.category = typeof value === "string" ? value : "";
   showCategoryPicker.value = false;
 }
 

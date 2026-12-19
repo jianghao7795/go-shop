@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import http from "../lib/http";
-import { errMsg } from "../lib/errmsg";
+import { errMsg, httpErrorResponse } from "../lib/errmsg";
 
 interface Order { id: number; orderNo: string; status: string; amount: number; createdAt: string; }
 const route = useRoute();
@@ -103,8 +103,7 @@ async function createPayment() {
     schedulePoll();
   } catch (e) {
     if (version !== generation || !active) return;
-    const error = e as any;
-    paymentError.value = error?.response?.status === 503 ? "支付服务暂不可用，请稍后重试或联系客服" : errMsg(e, "获取收款码失败，请重试");
+    paymentError.value = httpErrorResponse(e)?.status === 503 ? "支付服务暂不可用，请稍后重试或联系客服" : errMsg(e, "获取收款码失败，请重试");
   } finally {
     if (version === generation && active) creating.value = false;
   }

@@ -19,6 +19,7 @@ const compiler = require("@vue/compiler-sfc");
 const read = name => readFileSync(new URL("../src/" + name, import.meta.url), "utf8");
 const compile = code => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
 const userCode = compile(read("stores/user.ts"));
+const errorCode = compile(read("lib/errmsg.ts"));
 const cartCode = compile(read("stores/shop.ts"));
 const componentCode = name => compile(compiler.compileScript(compiler.parse(read(name)).descriptor, { id: name, inlineTemplate: true }).content);
 const quantityCode = componentCode("components/CartQuantity.vue");
@@ -80,6 +81,7 @@ function fixture(seed = {}) {
     new Function("require", "module", "exports", "localStorage", code)(id => Object.hasOwn(mocks, id) ? mocks[id] : require(id), mod, mod.exports, storage);
     return mod.exports;
   };
+  mocks["../lib/errmsg"] = evaluate(errorCode);
   const users = evaluate(userCode);
   mocks["./user"] = users;
   const carts = evaluate(cartCode);

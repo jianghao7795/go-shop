@@ -2,6 +2,7 @@ import { computed, onScopeDispose, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { showToast } from "vant";
 import http from "../lib/http";
+import { httpErrorResponse } from "../lib/errmsg";
 import { useUserStore } from "./user";
 
 export interface ShopSku { id: number; specs: string; price: number; stock: number }
@@ -180,19 +181,20 @@ export const useShopCart = defineStore("shopCart", () => {
         }
         syncError.value = ""; persist();
         return true;
-      } catch (error: any) {
+      } catch (error) {
         if (epoch !== generation) return false;
-        if (error?.response?.status === 409) {
+        const response = httpErrorResponse(error);
+        if (response?.status === 409) {
           try {
             const { data } = await http.get<CartResponse>("/api/cart", requestConfig);
             if (epoch !== generation) return false;
             replaceCart(data);
             showToast("购物车已在其他页面或设备更新，已加载最新内容，请重新操作");
           } catch { /* Keep local edits for an explicit retry. */ }
-        } else if (error?.response?.status === 400) {
+        } else if (response?.status === 400) {
           try { await preview(epoch, requestConfig); } catch { /* Preserve local data. */ }
         }
-        if (epoch === generation) syncError.value = error?.response?.data?.message || "购物车同步失败，点击重试";
+        if (epoch === generation) syncError.value = response?.message || "购物车同步失败，点击重试";
         return false;
       } finally { if (epoch === generation) syncing.value = false; }
     })();
@@ -313,8 +315,9 @@ export const useShopCart = defineStore("shopCart", () => {
       if (epoch !== generation) throw new Error("账号已切换，请在原账号查看订单");
       pendingCheckout.value = null; replaceCart(data.cart);
       return data.order;
-    } catch (error: any) {
-      if (epoch === generation && [400, 409, 422].includes(error?.response?.status)) { pendingCheckout.value = null; persist(); }
+    } catch (error) {
+      const status = httpErrorResponse(error)?.status;
+      if (epoch === generation && status !== undefined && [400, 409, 422].includes(status)) { pendingCheckout.value = null; persist(); }
       throw error;
     } finally { if (epoch === generation) submitting.value = false; }
   }

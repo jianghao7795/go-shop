@@ -26,7 +26,21 @@ const currentPrice = computed(() => {
 });
 const loading = ref(true);
 const error = ref("");
-const reviews = ref<any[]>([]);
+interface ProductReview {
+  id: number;
+  userId: string;
+  rating: number;
+  content: string;
+  createdAt: string;
+}
+
+interface ProductReviewsResponse {
+  reviews: ProductReview[];
+  average: number;
+  count: number;
+}
+
+const reviews = ref<ProductReview[]>([]);
 const avg = ref(0);
 const reviewCount = ref(0);
 const reviewsActive = ref<string[]>([]);
@@ -62,7 +76,7 @@ function buyNow() {
 
 async function loadReviews() {
   try {
-    const res = await http.get("/api/products/" + route.params.id + "/reviews");
+    const res = await http.get<ProductReviewsResponse>("/api/products/" + route.params.id + "/reviews");
     reviews.value = res.data.reviews || [];
     avg.value = res.data.average || 0;
     reviewCount.value = res.data.count || 0;

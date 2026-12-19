@@ -17,14 +17,16 @@ onMounted(async () => {
   if (userStore.isLoggedIn) notificationStore.connect();
 });
 
-watch(() => userStore.isLoggedIn, (loggedIn) => {
-  if (loggedIn) notificationStore.connect();
-  else notificationStore.disconnect();
-});
+watch(
+  () => userStore.isLoggedIn,
+  (loggedIn) => {
+    if (loggedIn) notificationStore.connect();
+    else notificationStore.disconnect();
+  },
+);
 </script>
 
 <template>
   <RouterView />
   <ShopTabbar v-if="!route.meta.hideTabbar" />
 </template>
-

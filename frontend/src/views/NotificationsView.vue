@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { Dialog as VanDialog, showConfirmDialog, showToast } from "vant";
-import { useNotificationStore } from "../stores/notification";
+import { useNotificationStore, type AppNotification } from "../stores/notification";
 
 const store = useNotificationStore();
 const loading = ref(false);
 const activeType = ref("");
 const onlyUnread = ref(false);
-const detail = ref<any>(null);
+const detail = ref<AppNotification | null>(null);
 const showDetail = ref(false);
 
 const typeEmoji: Record<string, string> = {
@@ -31,7 +31,7 @@ async function load() {
   loading.value = false;
 }
 
-function openDetail(n: any) {
+function openDetail(n: AppNotification) {
   detail.value = n;
   showDetail.value = true;
   if (!n.read) store.markRead(n.id);
@@ -91,7 +91,7 @@ onMounted(load);
 
     <van-dialog v-model:show="showDetail" :title="detail?.title" cancel-button-text="关闭" @cancel="showDetail = false">
       <div class="notify-detail">
-        <div class="notify-detail-meta">{{ typeEmoji[detail?.type] || "🔔" }} {{ detail?.createdAt?.slice(5, 16).replace("T", " ") }}</div>
+        <div v-if="detail" class="notify-detail-meta">{{ typeEmoji[detail.type] || "🔔" }} {{ detail.createdAt?.slice(5, 16).replace("T", " ") }}</div>
         <p>{{ detail?.content }}</p>
         <van-button v-if="detail?.type === 'support'" size="small" type="primary" to="/service">查看客服咨询</van-button>
       </div>

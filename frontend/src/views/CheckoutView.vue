@@ -6,6 +6,7 @@ import { showToast } from "vant";
 import { useShopCart, cartKey } from "../stores/shop";
 import CartQuantity from "../components/CartQuantity.vue";
 import http from "../lib/http";
+import { errMsg } from "../lib/errmsg";
 
 interface Address { id: number; name: string; phone: string; region: string; detail: string; isDefault: boolean; }
 interface Coupon { id: number; couponId: number; status: string; title: string; amount: number; minAmount: number; condition: string; startAt: string; endAt: string; }
@@ -91,8 +92,8 @@ async function submitOrder() {
     showToast("下单成功");
     router.replace("/orders/" + order.id);
   } catch (err) {
-    const e = err as any;
-    showToast(pendingCheckout.value ? "订单结果待确认，请点击重试确认订单" : e?.response?.data?.message || e?.message || "下单失败");
+    const fallback = err instanceof Error && err.message ? err.message : "下单失败";
+    showToast(pendingCheckout.value ? "订单结果待确认，请点击重试确认订单" : errMsg(err, fallback));
     if (!pendingCheckout.value) { void shopCart.refresh(); void loadCoupons(); }
   }
 }

@@ -20,23 +20,49 @@ const AMAP_SECURITY_KEY = import.meta.env.VITE_AMAP_SECURITY_KEY || "";
 const mapRef = ref<HTMLDivElement | null>(null);
 const mapError = ref("");
 
-let amapPromise: Promise<any> | null = null;
+type MapPosition = [longitude: number, latitude: number];
 
-function loadAMap(): Promise<any> {
+interface AMapMarker {
+  getPosition(): { lng: number; lat: number };
+}
+
+type GeocodeResult = string | { geocodes?: { location: { lng: number; lat: number } }[] };
+
+interface AMapSDK {
+  Map: new (container: HTMLDivElement, options: { zoom: number; center: MapPosition }) => {
+    add(marker: AMapMarker): void;
+  };
+  Marker: new (options: { position: MapPosition; title: string }) => AMapMarker;
+  Geocoder: new () => {
+    getLocation(address: string, callback: (status: string, result: GeocodeResult) => void): void;
+  };
+}
+
+declare global {
+  interface Window {
+    AMap?: AMapSDK;
+    _AMapSecurityConfig?: { securityJsCode: string };
+  }
+}
+
+let amapPromise: Promise<AMapSDK> | null = null;
+
+function loadAMap(): Promise<AMapSDK> {
   if (!amapPromise) {
     amapPromise = new Promise((resolve, reject) => {
-      (window as any)._AMapSecurityConfig = { securityJsCode: AMAP_SECURITY_KEY };
+      window._AMapSecurityConfig = { securityJsCode: AMAP_SECURITY_KEY };
       const script = document.createElement("script");
       script.src = `https://webapi.amap.com/maps?v=2.0&key=${AMAP_KEY}&plugin=AMap.Geocoder`;
-      script.onload = () => resolve((window as any).AMap);
-      script.onerror = () => { amapPromise = null; reject(new Error("amap load failed")); };
+      const fail = () => { amapPromise = null; reject(new Error("amap load failed")); };
+      script.onload = () => window.AMap ? resolve(window.AMap) : fail();
+      script.onerror = fail;
       document.head.appendChild(script);
     });
   }
   return amapPromise;
 }
 
-function initMap(AMap: any, position: [number, number], title: string) {
+function initMap(AMap: AMapSDK, position: MapPosition, title: string) {
   if (!mapRef.value) return;
   const map = new AMap.Map(mapRef.value, { zoom: 15, center: position });
   map.add(new AMap.Marker({ position, title }));
@@ -47,18 +73,19 @@ async function renderMap() {
   try {
     const AMap = await loadAMap();
     await nextTick();
-    if (!mapRef.value) return;
-    const address = `${order.value.region} ${order.value.detail}`.trim();
+    if (!mapRef.value || !order.value) return;
+    const { region, detail } = order.value;
+    const address = `${region} ${detail}`.trim();
     const geocoder = new AMap.Geocoder();
-    geocoder.getLocation(address, (status: string, result: any) => {
-      if (status === "complete" && result.geocodes && result.geocodes.length) {
-        const loc = result.geocodes[0].location;
+    geocoder.getLocation(address, (status, result) => {
+      const loc = status === "complete" && typeof result !== "string" && result.geocodes?.[0]?.location;
+      if (loc) {
         initMap(AMap, [loc.lng, loc.lat], address);
       } else {
-        geocoder.getLocation(order.value!.region || "深圳", (s2: string, r2: any) => {
-          if (s2 === "complete" && r2.geocodes && r2.geocodes.length) {
-            const loc2 = r2.geocodes[0].location;
-            initMap(AMap, [loc2.lng, loc2.lat], address);
+        geocoder.getLocation(region || "深圳", (status, result) => {
+          const loc = status === "complete" && typeof result !== "string" && result.geocodes?.[0]?.location;
+          if (loc) {
+            initMap(AMap, [loc.lng, loc.lat], address);
           } else {
             mapError.value = "地图定位失败";
           }

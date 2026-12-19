@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { showToast } from "vant";
 import { areaList, useCascaderAreaData } from "@vant/area-data";
 import http from "../lib/http";
+import { httpErrorResponse } from "../lib/errmsg";
 
 interface Address { id: number; name: string; phone: string; region: string; detail: string; tag: string; isDefault: boolean; }
 
@@ -88,9 +89,8 @@ async function onSubmit() {
     showToast("保存成功");
     router.back();
   } catch (err) {
-    const e = err as any;
-    if (e?.response) showToast(e.response.data?.message || "保存失败");
-    else showToast("保存失败，请稍后重试");
+    const response = httpErrorResponse(err);
+    showToast(response ? response.message || "保存失败" : "保存失败，请稍后重试");
   } finally {
     loading.value = false;
   }
