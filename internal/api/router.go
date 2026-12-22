@@ -51,6 +51,7 @@ func newRouter(db *gorm.DB, databaseReady bool, hub *notificationHub, payer alip
 	protected.PUT("/addresses/:id/default", setDefaultAddress(db))
 	protected.GET("/orders", listOrders(db))
 	protected.GET("/orders/counts", countOrdersByStatus(db))
+	protected.PUT("/orders/read", markOrdersRead(db))
 	protected.POST("/orders", createOrder(db))
 	protected.GET("/orders/:id", getOrder(db))
 	protected.POST("/orders/:id/pay", payOrder(db, payer, payDisabled))

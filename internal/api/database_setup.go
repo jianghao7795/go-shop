@@ -57,6 +57,7 @@ func migrateDatabase(db *gorm.DB) error {
 		&smsChallenge{},
 		&model.Address{},
 		&model.Order{},
+		&model.OrderRead{},
 		&model.Notification{},
 		&model.Category{},
 		&model.Coupon{},

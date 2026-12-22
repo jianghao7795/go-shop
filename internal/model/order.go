@@ -79,3 +79,12 @@ type LogisticsEvent struct {
 
 // TableName 使用独立的 shop_orders 表。
 func (Order) TableName() string { return "shop_orders" }
+
+// OrderRead records the order state last displayed to its owner.
+type OrderRead struct {
+	OrderID         uint   `gorm:"primaryKey;autoIncrement:false"`
+	Status          string `gorm:"size:20;not null"`
+	AftersaleStatus string `gorm:"size:32;not null"`
+}
+
+func (OrderRead) TableName() string { return "shop_order_reads" }

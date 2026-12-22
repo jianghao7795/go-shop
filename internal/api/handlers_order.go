@@ -236,9 +236,12 @@ func countOrdersByStatus(db *gorm.DB) gin.HandlerFunc {
 			Status string
 			Count  int64
 		}
-		err := db.WithContext(c.Request.Context()).Model(&model.Order{}).
-			Where("user_id = ?", currentUser(c)).
-			Select("status, COUNT(*) AS count").Group("status").Scan(&rows).Error
+		query := db.WithContext(c.Request.Context()).Model(&model.Order{}).Where("shop_orders.user_id = ?", currentUser(c))
+		if c.Query("unread") == "true" {
+			query = query.Joins("LEFT JOIN shop_order_reads AS seen ON seen.order_id = shop_orders.id").
+				Where("(seen.order_id IS NULL OR seen.status <> shop_orders.status OR seen.aftersale_status <> COALESCE(shop_orders.aftersale_status, ''))")
+		}
+		err := query.Select("shop_orders.status, COUNT(*) AS count").Group("shop_orders.status").Scan(&rows).Error
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"message": "订单统计失败，请稍后重试"})
 			return
