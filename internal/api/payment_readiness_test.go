@@ -89,7 +89,7 @@ func TestTimedOutPrecreateReconcilesWithoutCashier(t *testing.T) {
 		t.Fatal("lost timed-out attempt")
 	}
 	for i := 0; i < 2; i++ {
-		if _, err := processPaymentBatch(context.Background(), db, payer, hub, 0, time.Now()); err != nil {
+		if _, _, err := processPaymentBatch(context.Background(), db, payer, hub, 0, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -107,7 +107,7 @@ func TestPaymentBatchClosesExpiredUnpaidOrdersWithoutCredentials(t *testing.T) {
 	db.Create(&expired)
 	fresh := model.Order{OrderNo: "fresh", Status: model.OrderStatusPending, CreatedAt: now}
 	db.Create(&fresh)
-	if _, err := processPaymentBatch(context.Background(), db, nil, newNotificationHub(), 0, now); err != nil {
+	if _, _, err := processPaymentBatch(context.Background(), db, nil, newNotificationHub(), 0, now); err != nil {
 		t.Fatal(err)
 	}
 	db.First(&expired, expired.ID)
@@ -135,14 +135,14 @@ func TestPaymentBatchCursorDoesNotStarveLaterOrders(t *testing.T) {
 		}
 		return "", "", "", errors.New("temporary query failure")
 	}}
-	cursor, err := processPaymentBatch(context.Background(), db, payer, hub, 0, time.Now())
+	cursor, _, err := processPaymentBatch(context.Background(), db, payer, hub, 0, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cursor != orders[99].ID || queries != 100 {
 		t.Fatalf("wrong first batch: cursor=%d calls=%d", cursor, queries)
 	}
-	cursor, err = processPaymentBatch(context.Background(), db, payer, hub, cursor, time.Now())
+	cursor, _, err = processPaymentBatch(context.Background(), db, payer, hub, cursor, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -161,8 +161,9 @@ func startOrderExpiry(db *gorm.DB, payer alipayPayer, hub *notificationHub) {
 	var cursor uint
 	for range ticker.C {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		next, err := processPaymentBatch(ctx, db, payer, hub, cursor, time.Now())
+		next, stats, err := processPaymentBatch(ctx, db, payer, hub, cursor, time.Now())
 		cancel()
+		stats.log(cursor)
 		cursor = next
 		if err != nil {
 			logx.L().Warnf("payment reconciliation: %v", err)

@@ -66,18 +66,38 @@ func syncOrderPayment(ctx context.Context, db *gorm.DB, payer alipayPayer, order
 
 // processPaymentBatch uses a cursor so a slow/failing old payment cannot prevent
 // subsequent orders from being checked. The caller retains the cursor between runs.
-func processPaymentBatch(ctx context.Context, db *gorm.DB, payer alipayPayer, hub *notificationHub, afterID uint, now time.Time) (uint, error) {
-	var orders []model.Order
-	err := db.WithContext(ctx).Where("id > ? AND status = ? AND (payment_started = ? OR payment_closing = ? OR created_at <= ?)", afterID, model.OrderStatusPending, true, true, now.Add(-paymentWindow)).Order("id ASC").Limit(100).Find(&orders).Error
-	if err != nil {
-		return afterID, err
+func processPaymentBatch(ctx context.Context, db *gorm.DB, payer alipayPayer, hub *notificationHub, afterID uint, now time.Time) (uint, paymentBatchStats, error) {
+	var stats paymentBatchStats
+	eligible := func() *gorm.DB {
+		return db.WithContext(ctx).Model(&model.Order{}).Where("status = ? AND (payment_started = ? OR payment_closing = ? OR created_at <= ?)", model.OrderStatusPending, true, true, now.Add(-paymentWindow))
 	}
+	var orders []model.Order
+	started := time.Now()
+	err := eligible().Where("id > ?", afterID).Order("id ASC").Limit(100).Find(&orders).Error
+	stats.FetchTime = time.Since(started)
+	stats.Selected = len(orders)
+	if err != nil {
+		return afterID, stats, err
+	}
+	// Sample the whole eligible queue before processing, independently of the paging cursor.
+	var oldest model.Order
+	sample := eligible().Select("created_at").Order("created_at ASC").Limit(1).Find(&oldest)
+	if sample.Error != nil {
+		logx.L().Warnf("payment backlog sample: %v", sample.Error)
+	} else {
+		age := time.Duration(0)
+		if sample.RowsAffected > 0 {
+			age = max(time.Duration(0), now.Sub(oldest.CreatedAt))
+		}
+		stats.OldestAge = &age
+	}
+	payer = stats.measure(payer)
 	if len(orders) == 0 {
-		return 0, nil
+		return 0, stats, nil
 	}
 	for _, order := range orders {
 		if err := ctx.Err(); err != nil {
-			return afterID, err
+			return afterID, stats, err
 		}
 		previousStatus := order.Status
 		if payer != nil && order.PaymentStarted {
@@ -86,7 +106,7 @@ func processPaymentBatch(ctx context.Context, db *gorm.DB, payer alipayPayer, hu
 			}
 		}
 		if ctx.Err() != nil {
-			return order.ID, ctx.Err()
+			return order.ID, stats, ctx.Err()
 		}
 		if order.Status == model.OrderStatusPending && (order.PaymentClosing || !now.Before(order.CreatedAt.Add(paymentWindow))) {
 			updated, err := cancelPendingOrder(ctx, db, payer, order.ID, nil)
@@ -102,7 +122,7 @@ func processPaymentBatch(ctx context.Context, db *gorm.DB, payer alipayPayer, hu
 		afterID = order.ID
 	}
 	if len(orders) < 100 {
-		return 0, nil
+		return 0, stats, nil
 	}
-	return afterID, nil
+	return afterID, stats, nil
 }
