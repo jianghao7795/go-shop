@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import { showToast } from "vant";
 import http from "../lib/http";
 import { useUserStore } from "./user";
+import { refreshOrderBadges } from "../lib/orderReads";
 
 export interface AppNotification {
   id: number;
@@ -79,6 +80,7 @@ export const useNotificationStore = defineStore("notification", () => {
     source.addEventListener("notification", (e: MessageEvent) => {
       try {
         const n = JSON.parse(e.data) as AppNotification;
+        if (n.type === "order") refreshOrderBadges();
         items.value.unshift(n);
         unread.value += 1;
         showToast(n.title);

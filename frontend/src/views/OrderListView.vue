@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import http from "../lib/http";
 import AftersaleForm from "../components/AftersaleForm.vue";
-import { canApplyAftersale, fetchOrderCounts, orderStatuses as statusMap, type Order, type OrderCounts } from "../lib/orders";
+import { canApplyAftersale, orderStatuses as statusMap, type Order } from "../lib/orders";
+import { markOrdersViewed, refreshOrderBadges, useUnreadOrderCounts } from "../lib/orderReads";
+import { useUserStore } from "../stores/user";
 import { errMsg } from "../lib/errmsg";
 
 const route = useRoute();
@@ -18,8 +20,8 @@ let requestVersion = 0;
 const aftersaleOrder = ref<Order | null>(null);
 const page = ref(1);
 const total = ref(0);
-const orderCounts = ref<OrderCounts>();
-let countsRequest: AbortController | undefined;
+const user = useUserStore();
+const orderCounts = useUnreadOrderCounts();
 const finished = computed(() => orders.value.length >= total.value);
 
 const tabs = [
@@ -36,16 +38,18 @@ const tabs = [
 
 async function loadOrders() {
   const version = ++requestVersion;
+  const token = user.token;
   loading.value = true;
   loadingMore.value = false;
   loadError.value = "";
   try {
     const status = tabs[active.value].name;
     const res = await http.get("/api/orders", { params: { ...(status ? { status } : {}), page: 1, pageSize: 20 } });
-    if (version !== requestVersion) return;
+    if (version !== requestVersion || user.token !== token) return;
     orders.value = res.data.items || [];
     total.value = res.data.total;
     page.value = 1;
+    void acknowledgePage(orders.value, version, token);
   } catch {
     if (version !== requestVersion) return;
     orders.value = [];
@@ -59,15 +63,18 @@ async function loadOrders() {
 async function loadMore() {
   if (finished.value || loading.value || loadingMore.value) return;
   const version = requestVersion;
+  const token = user.token;
   const nextPage = page.value + 1;
   loadingMore.value = true;
   try {
     const status = tabs[active.value].name;
     const res = await http.get("/api/orders", { params: { ...(status ? { status } : {}), page: nextPage, pageSize: 20 } });
-    if (version !== requestVersion) return;
-    orders.value.push(...(res.data.items || []));
+    if (version !== requestVersion || user.token !== token) return;
+    const items: Order[] = res.data.items || [];
+    orders.value.push(...items);
     total.value = res.data.total;
     page.value = nextPage;
+    void acknowledgePage(items, version, token);
   } catch {
     if (version === requestVersion) showToast("加载失败，请重试");
   } finally {
@@ -75,20 +82,14 @@ async function loadMore() {
   }
 }
 
-async function loadOrderCounts() {
-  countsRequest?.abort();
-  const controller = new AbortController();
-  countsRequest = controller;
-  try {
-    orderCounts.value = await fetchOrderCounts(controller.signal);
-  } catch {
-    // The active tab still loads its orders independently.
-  }
+async function acknowledgePage(items: Order[], version: number, token: string) {
+  await nextTick();
+  if (version === requestVersion && user.token === token) await markOrdersViewed(items, token);
 }
 
 function refreshOrders() {
   void loadOrders();
-  void loadOrderCounts();
+  refreshOrderBadges();
 }
 
 function tabCount(status: string): number | undefined {
@@ -120,11 +121,9 @@ watch(() => route.query.status, () => {
   const idx = tabs.findIndex(t => t.name === status);
   active.value = Math.max(0, idx);
 }, { immediate: true });
-watch(active, loadOrders, { immediate: true });
-onMounted(loadOrderCounts);
+watch([active, () => user.token], loadOrders, { immediate: true });
 onUnmounted(() => {
   requestVersion++;
-  countsRequest?.abort();
 });
 </script>
 

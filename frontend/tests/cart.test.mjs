@@ -1,27 +1,13 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import ts from "typescript";
-import { Window } from "happy-dom";
+import { closeDom, compile, componentCode, read, vant, vue, window } from "./vueDom.mjs";
 
 const require = createRequire(import.meta.url);
-const window = new Window({ url: "http://localhost" });
-const originals = new Map();
-for (const name of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "HTMLInputElement", "SVGElement", "Event", "MouseEvent", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]) {
-  originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-  Object.defineProperty(globalThis, name, { value: name === "window" ? window : window[name], writable: true, configurable: true });
-}
-const vue = require("vue");
 const pinia = require("pinia");
-const vant = require("vant");
-const compiler = require("@vue/compiler-sfc");
-const read = name => readFileSync(new URL("../src/" + name, import.meta.url), "utf8");
-const compile = code => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
 const userCode = compile(read("stores/user.ts"));
 const errorCode = compile(read("lib/errmsg.ts"));
 const cartCode = compile(read("stores/shop.ts"));
-const componentCode = name => compile(compiler.compileScript(compiler.parse(read(name)).descriptor, { id: name, inlineTemplate: true }).content);
 const quantityCode = componentCode("components/CartQuantity.vue");
 const viewCode = componentCode("views/CartView.vue");
 const product = { id: 1, name: "测试商品", description: "", price: 10, originalPrice: 10, sales: 0, emoji: "", color: "", category: "", stock: 10 };
@@ -101,10 +87,7 @@ function fixture(seed = {}) {
 }
 after(async () => {
   for (const f of fixtures) pinia.disposePinia(f.instance);
-  // All component timers belong to this DOM, so abort cancels delayed layout
-  // work before the global browser objects are restored.
-  await window.happyDOM.abort();
-  for (const [name, descriptor] of originals) { if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name]; }
+  await closeDom();
 });
 
 test("manual logout keeps the original bearer and a delayed response preserves the next session", async () => {

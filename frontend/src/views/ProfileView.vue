@@ -1,35 +1,21 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { showToast, showImagePreview } from "vant";
 import { useUserStore } from "../stores/user";
 import { useNotificationStore } from "../stores/notification";
 import { avatarSrc } from "../lib/avatar";
-import { fetchOrderCounts, type OrderCounts } from "../lib/orders";
+import { useUnreadOrderCounts } from "../lib/orderReads";
 
 const router = useRouter();
 const userStore = useUserStore();
 const notificationStore = useNotificationStore();
-const orderCounts = ref<OrderCounts>();
+const orderCounts = useUnreadOrderCounts();
 const orderShortcuts = [
   { status: "pending", icon: "pending-payment", text: "待付款" },
   { status: "shipped", icon: "logistics", text: "待收货" },
   { status: "completed", icon: "comment-o", text: "待评价" },
   { status: "aftersale", icon: "after-sale", text: "售后" },
 ];
-
-watch(() => userStore.token, async (token, _, onCleanup) => {
-  orderCounts.value = undefined;
-  if (!token) return;
-
-  const controller = new AbortController();
-  onCleanup(() => controller.abort());
-  try {
-    orderCounts.value = await fetchOrderCounts(controller.signal);
-  } catch {
-    // An unavailable count does not prevent opening the orders page.
-  }
-}, { immediate: true });
 
 function goLogin() {
   router.push({ name: "login", query: { redirect: "/profile" } });

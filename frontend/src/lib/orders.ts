@@ -1,5 +1,3 @@
-import http from "./http";
-
 export interface OrderItem {
   productId: number; skuId: number; specs: string; name: string;
   price: number; quantity: number; emoji: string; color: string;
@@ -39,9 +37,4 @@ export function canApplyAftersale(order: Order): boolean {
 export interface OrderCounts {
   total: number;
   byStatus: Record<string, number>;
-}
-
-export async function fetchOrderCounts(signal: AbortSignal): Promise<OrderCounts> {
-  const { data } = await http.get<OrderCounts>("/api/orders/counts", { signal });
-  return data;
 }

@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from "vue";
+import { nextTick, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import http from "../lib/http";
 import AftersaleForm from "../components/AftersaleForm.vue";
 import { aftersaleStatuses, canApplyAftersale, orderStatuses as statusMap, type Order } from "../lib/orders";
 import { errMsg } from "../lib/errmsg";
+import { markOrdersViewed } from "../lib/orderReads";
+import { useUserStore } from "../stores/user";
 
 const route = useRoute();
+const user = useUserStore();
+let requestVersion = 0;
 const order = ref<Order | null>(null);
 const loading = ref(false);
 const aftersaleOrder = ref<Order | null>(null);
@@ -98,16 +102,25 @@ async function renderMap() {
 }
 
 async function load() {
+  const version = ++requestVersion;
+  const token = user.token;
+  const id = route.params.id;
   loading.value = true;
   try {
-    const res = await http.get("/api/orders/" + route.params.id);
-    order.value = res.data;
+    const { data } = await http.get<Order>("/api/orders/" + id);
+    if (version !== requestVersion || user.token !== token || route.params.id !== id) return;
+    order.value = data;
     returnCarrier.value = order.value?.returnCarrier || "";
     returnTrackingNo.value = order.value?.returnTrackingNo || "";
-  } catch {
-    order.value = null;
-  } finally {
     loading.value = false;
+    await nextTick();
+    if (version === requestVersion && user.token === token && route.params.id === id) {
+      void markOrdersViewed([data], token);
+    }
+  } catch {
+    if (version === requestVersion) order.value = null;
+  } finally {
+    if (version === requestVersion) loading.value = false;
   }
 }
 
@@ -138,10 +151,11 @@ async function saveReturn() {
   finally { returning.value = false; }
 }
 
-onMounted(async () => {
+watch([() => route.params.id, () => user.token], async () => {
   await load();
   renderMap();
-});
+}, { immediate: true });
+onUnmounted(() => { requestVersion++; });
 </script>
 
 <template>
