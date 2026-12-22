@@ -1,4 +1,4 @@
-﻿# 部署与运维
+# 部署与运维
 
 ## 生产部署建议
 
@@ -58,7 +58,7 @@ mysqldump --single-transaction --routines --triggers shop > shop-backup.sql
 
 ## 迁移和回滚
 
-应用启动会自动迁移，但生产建议先做备份并在维护窗口重启。购物车专项迁移可单独执行：
+应用启动和 `go run ./cmd/migrate` 共用同一套迁移。可以在维护窗口备份后单独运行该命令，再启动服务。命令读取应用的 MySQL 配置，失败时返回非零退出码。购物车专项迁移可单独执行：
 
 ```powershell
 go run ./cmd/cart-migrate
@@ -70,6 +70,7 @@ go run ./cmd/cart-migrate -apply
 ## 监控重点
 
 - API `/api/health` 状态和响应时间。
+- 查看 `payment reconciliation batch` 日志。`batch_fetch_ms` 是按游标读取本批订单的耗时，`gateway_ms` 和 `gateway_calls` 是本批查单、关单的累计耗时和调用次数。`oldest_pending_age_s` 是整个待对账队列中最早订单从创建至采样的秒数，空队列为 0，采样失败时省略。
 - MySQL 连接池、锁等待、慢查询和磁盘空间。
 - Redis 可用性、缓存命中和限流降级日志。
 - 支付预下单、支付补查、关单和退款重试日志。

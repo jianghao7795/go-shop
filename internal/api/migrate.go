@@ -85,6 +85,10 @@ func migratePricesToCents(db *gorm.DB) error {
 	if err := db.AutoMigrate(&migrationRecord{}); err != nil {
 		return err
 	}
+	return db.Transaction(convertLegacyPrices)
+}
+
+func convertLegacyPrices(db *gorm.DB) error {
 	const key = "prices-to-cents-v1"
 	var n int64
 	// `key` 是 MySQL 保留字，必须用反引号，否则 SQL 语法错误、错误被忽略会导致幂等检查失效、重复迁移。
