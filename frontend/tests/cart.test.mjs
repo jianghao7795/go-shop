@@ -10,6 +10,7 @@ const errorCode = compile(read("lib/errmsg.ts"));
 const cartCode = compile(read("stores/shop.ts"));
 const quantityCode = componentCode("components/CartQuantity.vue");
 const viewCode = componentCode("views/CartView.vue");
+const checkoutCode = componentCode("views/CheckoutView.vue");
 const product = { id: 1, name: "测试商品", description: "", price: 10, originalPrice: 10, sales: 0, emoji: "", color: "", category: "", stock: 10 };
 const clone = value => JSON.parse(JSON.stringify(value));
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); await vue.nextTick(); };
@@ -21,7 +22,7 @@ function fixture(seed = {}) {
   const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, String(value)), removeItem: key => saved.delete(key) };
   const instance = pinia.createPinia();
   pinia.setActivePinia(instance);
-  const state = { requests: [], servers: new Map(), catalog: new Map([[1, clone(product)]]), hooks: {}, toasts: [], confirmations: 0 };
+  const state = { requests: [], servers: new Map(), catalog: new Map([[1, clone(product)]]), hooks: {}, toasts: [], confirmations: 0, navigation: [], query: {} };
   const server = token => {
     if (!state.servers.has(token)) state.servers.set(token, { version: 0, items: [] });
     return state.servers.get(token);
@@ -39,7 +40,7 @@ function fixture(seed = {}) {
     return response(config.headers.Authorization);
   };
   const http = {
-    async get(url, config) {
+    async get(url, config = {}) {
       state.requests.push({ method: "GET", url, config: clone(config) });
       if (state.hooks.get) return state.hooks.get(url, config);
       return response(config.headers.Authorization);
@@ -61,7 +62,7 @@ function fixture(seed = {}) {
   const mocks = {
     "../lib/http": { __esModule: true, default: http },
     vant: { showToast: text => state.toasts.push(text), showConfirmDialog: async () => { state.confirmations++; } },
-    "vue-router": { useRouter: () => ({ push() {} }) },
+    "vue-router": { useRoute: () => ({ query: state.query }), useRouter: () => ({ push: p => state.navigation.push(p), replace: p => state.navigation.push(p) }) },
   };
   const evaluate = code => {
     const mod = { exports: {} };
@@ -75,10 +76,10 @@ function fixture(seed = {}) {
   mocks["../stores/shop"] = carts;
   mocks["../components/CartQuantity.vue"] = evaluate(quantityCode);
   const f = { saved, storage, instance, state, server, write, response, user: users.useUserStore(), cart: carts.useShopCart(), exports: carts,
-    mount() {
+    mount(code = viewCode) {
       pinia.setActivePinia(instance);
       const host = document.createElement("div"); document.body.append(host);
-      const app = vue.createApp(evaluate(viewCode).default); app.use(instance); app.use(vant); app.mount(host);
+      const app = vue.createApp(evaluate(code).default); app.use(instance); app.use(vant); app.mount(host);
       return { host, close() { app.unmount(); host.remove(); } };
     },
   };
@@ -270,4 +271,101 @@ test("lost checkout response retains a frozen request across reload and retries 
   assert.equal(order.id, 42);
   assert.equal(reloaded.cart.pendingCheckout, null);
   assert.equal(reloaded.cart.cartItems.length, 0);
+});
+
+test("buy now submits only the selected quantity and keeps the saved cart selection", async () => {
+  const f = fixture(); f.user.setAuth("alice-token", "alice");
+  await f.cart.refresh(); f.cart.add(product, 0, "", undefined, 2); await f.cart.flush();
+  f.cart.toggleChecked("1:0");
+  const item = await f.cart.previewPurchase(1, 0, 1);
+  let original;
+  f.state.hooks.checkout = body => { original = clone(body); throw new Error("response lost"); };
+  await assert.rejects(f.cart.checkout(1, 0, 10, item));
+  assert.equal(original.direct, true); assert.equal(original.items[0].quantity, 1);
+  const recovered = fixture(Object.fromEntries(f.saved));
+  recovered.state.hooks.checkout = body => { assert.deepEqual(body, original); return { data: { order: { id: 42 }, cart: { version: 0, items: [] } } }; };
+  assert.equal((await recovered.cart.checkout(0, 0, 0)).id, 42);
+  assert.equal(recovered.cart.cartItems[0].quantity, 2);
+  assert.equal(recovered.cart.cartItems[0].checked, false);
+});
+
+const fallbackAddress = { id: 11, name: "默认收货人", phone: "13800000000", region: "上海", detail: "1号", isDefault: true };
+function checkoutFixture(query = { product: "1", sku: "0", quantity: "3" }, coupons = [], cache = {}) {
+  const f = fixture(cache);
+  f.user.setAuth("alice-token", "alice");
+  f.state.query = query;
+  f.state.catalog.set(1, { ...product, price: 0.70 });
+  f.state.hooks.get = (url, config) => {
+    if (url === "/api/addresses") return { data: [fallbackAddress] };
+    if (url === "/api/coupons/mine") return { data: coupons };
+    return f.response(config.headers.Authorization);
+  };
+  return f;
+}
+
+test("deleted selected address blocks checkout until another address is selected", async () => {
+  const f = checkoutFixture();
+  f.storage.setItem(f.cart.addressStorageKey, "99");
+  const page = f.mount(checkoutCode);
+  try {
+    await settle();
+    assert.match(page.host.querySelector(".checkout-address").textContent, /原收货地址已失效/);
+    page.host.querySelector(".checkout-submit button").click(); await settle();
+    assert.deepEqual(f.state.navigation, ["/address?select=1"]);
+    assert.ok(!f.state.requests.some(r => r.url === "/api/cart/checkout"));
+  } finally { page.close(); }
+  f.storage.setItem(f.cart.addressStorageKey, "11");
+  const selected = f.mount(checkoutCode);
+  try {
+    await settle();
+    f.state.hooks.checkout = () => ({ data: { order: { id: 42 } } });
+    selected.host.querySelector(".checkout-submit button").click(); await settle();
+    assert.equal(f.state.requests.find(r => r.url === "/api/cart/checkout")?.body.addressId, 11);
+  } finally { selected.close(); }
+});
+
+test("three 0.70 items qualify for a 2.10 coupon in direct and cart checkout", async () => {
+  const coupon = { id: 9, couponId: 7, status: "unused", title: "立减一元", minAmount: 2.10, amount: 1, condition: "满2.10可用", startAt: "2020-01-01", endAt: "2099-01-01" };
+  for (const direct of [true, false]) {
+    const f = checkoutFixture(direct ? undefined : {}, [coupon]);
+    if (!direct) { await f.cart.refresh(); f.cart.add(f.state.catalog.get(1), 0, "", undefined, 3); await f.cart.flush(); }
+    const page = f.mount(checkoutCode);
+    try {
+      await settle();
+      const cell = page.host.querySelector(".van-coupon-cell");
+      assert.match(cell.textContent, /1.*可用/);
+      cell.click(); await settle();
+      const option = page.host.querySelector(".van-coupon");
+      assert.ok(option, "eligible coupon must be selectable");
+      option.click(); await settle();
+      assert.equal(page.host.querySelector(".checkout-total").textContent, "商品合计¥2.10优惠-¥1.00实付¥1.10");
+    } finally { page.close(); }
+  }
+});
+
+test("reopening a pending checkout shows original amounts after sellout and replays the same request", async () => {
+  const f = checkoutFixture();
+  const item = await f.cart.previewPurchase(1, 0, 3);
+  let original;
+  f.state.hooks.checkout = body => { original = clone(body); throw new Error("response lost"); };
+  await assert.rejects(f.cart.checkout(11, 9, 1.10, item));
+  assert.ok(!Object.hasOwn(original, "labels"));
+  const key = f.exports.cartCacheKey("alice");
+  for (const legacy of [false, true]) {
+    const cache = Object.fromEntries(f.saved);
+    if (legacy) { const data = JSON.parse(cache[key]); delete data.pendingCheckout.labels; cache[key] = JSON.stringify(data); }
+    const recovered = checkoutFixture({}, [], cache);
+    recovered.state.catalog.delete(1);
+    const page = recovered.mount(checkoutCode);
+    try {
+      await settle();
+      assert.match(page.host.querySelector(".checkout-items").textContent, legacy ? /商品 #1/ : /测试商品/);
+      assert.match(page.host.querySelector(".checkout-items").textContent, /×3/);
+      assert.equal(page.host.querySelector(".checkout-total").textContent, "商品合计¥2.10优惠-¥1.00实付¥1.10");
+      assert.ok(!recovered.state.requests.some(r => r.url.endsWith("preview")));
+      recovered.state.hooks.checkout = () => ({ data: { order: { id: 42 } } });
+      page.host.querySelector(".checkout-submit button").click(); await settle();
+      assert.deepEqual(recovered.state.requests.find(r => r.url === "/api/cart/checkout")?.body, original);
+    } finally { page.close(); }
+  }
 });

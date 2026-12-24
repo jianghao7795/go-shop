@@ -68,10 +68,10 @@ function addToCart(): boolean {
 
 function buyNow() {
   if (!product.value) return;
-  if (!addToCart()) return;
-  shopCart.setAllChecked(false);
-  shopCart.toggleChecked(product.value.id + ":" + selectedSkuId.value);
-  router.push("/checkout");
+  if (shopCart.pendingCheckout) { showToast("请先确认上一次订单"); router.push("/checkout"); return; }
+  if (product.value.skus?.length && !selectedSku.value) { showToast("请先选择商品规格"); return; }
+  if (!Number.isInteger(quantity.value) || quantity.value < 1 || quantity.value > currentStock.value) { showToast("当前规格库存不足"); return; }
+  router.push({ name: "checkout", query: { product: product.value.id, sku: selectedSkuId.value, quantity: quantity.value } });
 }
 
 async function loadReviews() {

@@ -22,13 +22,16 @@ interface CartItemView extends CartInput {
 }
 interface CartResponse { version: number; items: CartItemView[] }
 interface CheckoutRequest {
-  requestId: string; version: number; addressId: number; userCouponId: number; expectedAmount: number;
+  requestId: string; direct?: boolean; version?: number; addressId: number; userCouponId: number; expectedAmount: number;
   items: (CartInput & { price: number })[];
 }
+type PendingCheckout = CheckoutRequest & {
+  labels?: { name: string; specs: string; emoji: string; color: string }[];
+};
 export const MAX_CART_QUANTITY = 999;
 export function cartKey(productId: number, skuId: number): string { return productId + ":" + skuId; }
 export function cartCacheKey(owner: string): string { return "shop_cart:v2:" + (owner ? "user:" + encodeURIComponent(owner) : "guest"); }
-const cents = (value: number) => Math.round(value * 100);
+export const cents = (value: number) => Math.round(value * 100);
 
 // Validate persisted data and rebuild keys, including pre-SKU numeric keys.
 export function normalizeCart(data: unknown): Record<string, CartLine> {
@@ -73,7 +76,7 @@ export const useShopCart = defineStore("shopCart", () => {
   const loading = ref(false);
   const submitting = ref(false);
   const syncError = ref("");
-  const pendingCheckout = ref<CheckoutRequest | null>(null);
+  const pendingCheckout = ref<PendingCheckout | null>(null);
   const locked = computed(() => loading.value || submitting.value || !!pendingCheckout.value);
   let changes = new Map<string, number>();
   let sequence = 0;
@@ -299,21 +302,31 @@ export const useShopCart = defineStore("shopCart", () => {
     finally { if (epoch === generation) loading.value = false; }
   }
 
-  async function checkout(addressId: number, userCouponId: number, expectedAmount: number) {
+  async function previewPurchase(productId: number, skuId: number, quantity: number): Promise<CartLine> {
+    const { data } = await http.post<CartItemView[]>("/api/cart/preview", [{ productId, skuId, quantity }], config());
+    if (!data[0]?.available) throw new Error(data[0]?.reason || "商品暂不可购买");
+    return fromView(data[0]);
+  }
+  async function checkout(addressId: number, userCouponId: number, expectedAmount: number, directItem?: CartLine) {
     if (submitting.value || loading.value || !owner.value) throw new Error("请稍后重试");
     const epoch = generation, requestConfig = config();
     submitting.value = true;
     try {
       if (!pendingCheckout.value) {
-        if (!await flush() || epoch !== generation) throw new Error(syncError.value || "购物车同步失败");
-        if (!checkedItems.value.length) throw new Error("请选择可购买的商品");
-        pendingCheckout.value = { requestId: crypto.randomUUID(), version: version.value!, addressId, userCouponId,
-          expectedAmount, items: checkedItems.value.map(it => ({ productId: it.product.id, skuId: it.skuId, quantity: it.quantity, price: it.product.price })) };
+        if (!directItem && (!await flush() || epoch !== generation)) throw new Error(syncError.value || "购物车同步失败");
+        const lines = directItem ? [directItem] : checkedItems.value;
+        if (!lines.length) throw new Error("请选择可购买的商品");
+        pendingCheckout.value = { requestId: crypto.randomUUID(), ...(directItem ? { direct: true } : { version: version.value! }), addressId, userCouponId,
+          labels: lines.map(it => ({ name: it.product.name, specs: it.specs, emoji: it.product.emoji, color: it.product.color })),
+          expectedAmount, items: lines.map(it => ({ productId: it.product.id, skuId: it.skuId, quantity: it.quantity, price: it.product.price })) };
         if (!persist()) { pendingCheckout.value = null; throw new Error("无法保存订单请求，请检查本地存储后重试"); }
       }
-      const { data } = await http.post<{ order: { id: number }; cart: CartResponse }>("/api/cart/checkout", pendingCheckout.value, requestConfig);
+      const { labels: _labels, ...request } = pendingCheckout.value;
+      const { data } = await http.post<{ order: { id: number }; cart: CartResponse }>("/api/cart/checkout", request, requestConfig);
       if (epoch !== generation) throw new Error("账号已切换，请在原账号查看订单");
-      pendingCheckout.value = null; replaceCart(data.cart);
+      const direct = pendingCheckout.value.direct;
+      pendingCheckout.value = null;
+      if (direct) persist(); else replaceCart(data.cart);
       return data.order;
     } catch (error) {
       const status = httpErrorResponse(error)?.status;
@@ -329,5 +342,5 @@ export const useShopCart = defineStore("shopCart", () => {
   return { items, cartItems, total, checkedItems, checkedCount, checkedTotal, selectedCount, allChecked, allSelected,
     syncing, loading, locked, submitting, syncError, pendingCheckout, addressStorageKey,
     add, increase, decrease, setQuantity, toggleChecked, setAllChecked, remove, removeChecked, clear,
-    mergeFromServer, refresh, flush, checkout };
+    mergeFromServer, refresh, flush, checkout, previewPurchase };
 });
