@@ -92,8 +92,27 @@ func finishGatewayCall(ctx context.Context, db *gorm.DB, order model.Order, upda
 
 func preparePayment(ctx context.Context, db *gorm.DB, payer alipayPayer, id uint, user string) (model.Order, error) {
 	order, err := claimPaymentGateway(ctx, db, id, &user, false)
-	if err != nil || order.PaymentQR != "" {
+	if err != nil {
 		return order, err
+	}
+	if !order.ResourcesReserved {
+		// Outstanding orders from before reservations must also hold stock before we display a QR code.
+		order, err = changeOrder(db.WithContext(ctx), id, &user, func(tx *gorm.DB, o *model.Order) error {
+			if o.Status != model.OrderStatusPending || o.PaymentClosing {
+				return &shopError{409, "订单状态已变化，请刷新"}
+			}
+			return reserveResources(tx, o)
+		})
+		if err != nil {
+			if order.PaymentQR == "" && order.PaymentGatewayUntil != 0 {
+				_ = finishGatewayCall(ctx, db, order, map[string]any{})
+			}
+			return order, err
+		}
+		invalidateOrderProducts(order)
+	}
+	if order.PaymentQR != "" {
+		return order, nil
 	}
 	callCtx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	qr, callErr := payer.PreCreate(callCtx, order.OrderNo, order.Amount.YuanString(), "订单 "+order.OrderNo)

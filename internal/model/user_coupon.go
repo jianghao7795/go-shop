@@ -8,8 +8,9 @@ import (
 
 // 用户券状态。
 const (
-	UserCouponStatusUnused = "unused" // 未使用
-	UserCouponStatusUsed   = "used"   // 已使用
+	UserCouponStatusUnused   = "unused"   // 未使用
+	UserCouponStatusReserved = "reserved" // 待付款订单已占用
+	UserCouponStatusUsed     = "used"     // 已使用
 )
 
 // UserCoupon 是用户领取的优惠券（含核销状态）。

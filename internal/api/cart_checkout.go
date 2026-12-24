@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -15,6 +14,7 @@ import (
 )
 
 type cartCheckoutInput struct {
+	Direct         bool              `json:"direct,omitempty"`
 	RequestID      string            `json:"requestId"`
 	Version        *uint64           `json:"version"`
 	AddressID      uint              `json:"addressId"`
@@ -34,7 +34,7 @@ func checkoutCart(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		var req cartCheckoutInput
-		if c.ShouldBindJSON(&req) != nil || !checkoutIDPattern.MatchString(req.RequestID) || req.Version == nil || req.ExpectedAmount == nil || len(req.Items) == 0 || req.AddressID == 0 {
+		if c.ShouldBindJSON(&req) != nil || !checkoutIDPattern.MatchString(req.RequestID) || (!req.Direct && req.Version == nil) || req.ExpectedAmount == nil || len(req.Items) == 0 || req.AddressID == 0 {
 			writeShopError(c, badCart("请确认商品、收货地址及订单金额"))
 			return
 		}
@@ -77,14 +77,15 @@ func checkoutCart(db *gorm.DB) gin.HandlerFunc {
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			if err := advanceCart(tx, user, *req.Version); err != nil {
-				return err
+			if !req.Direct {
+				if err := advanceCart(tx, user, *req.Version); err != nil {
+					return err
+				}
 			}
 			views, err := cartViews(tx, inputs)
 			if err != nil {
 				return err
 			}
-			var amount model.Price
 			items := make([]model.OrderItem, 0, len(views))
 			for i, v := range views {
 				if !v.Available {
@@ -92,6 +93,10 @@ func checkoutCart(db *gorm.DB) gin.HandlerFunc {
 				}
 				if req.Items[i].Price != v.Price {
 					return &shopError{409, "商品价格已变化，请刷新后确认"}
+				}
+				items = append(items, model.OrderItem{ProductID: v.ProductID, SkuID: v.SkuID, Quantity: v.Quantity, Name: v.Name, Specs: v.Specs, Price: v.Price, Emoji: v.Emoji, Color: v.Color})
+				if req.Direct {
+					continue
 				}
 				var line model.CartItem
 				if err := tx.Where("user_id = ? AND product_id = ? AND sku_id = ?", user, v.ProductID, v.SkuID).First(&line).Error; err != nil {
@@ -103,8 +108,6 @@ func checkoutCart(db *gorm.DB) gin.HandlerFunc {
 				if line.Quantity < v.Quantity {
 					return cartConflict()
 				}
-				items = append(items, model.OrderItem{ProductID: v.ProductID, SkuID: v.SkuID, Quantity: v.Quantity, Name: v.Name, Specs: v.Specs, Price: v.Price, Emoji: v.Emoji, Color: v.Color})
-				amount += v.Price * model.Price(v.Quantity)
 				if line.Quantity == v.Quantity {
 					err = tx.Delete(&line).Error
 				} else {
@@ -114,44 +117,8 @@ func checkoutCart(db *gorm.DB) gin.HandlerFunc {
 					return err
 				}
 			}
-			if req.UserCouponID > 0 {
-				var uc model.UserCoupon
-				if err := tx.Where("id = ? AND user_id = ?", req.UserCouponID, user).First(&uc).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						return badCart("优惠券不存在")
-					}
-					return err
-				}
-				if uc.Status != model.UserCouponStatusUnused {
-					return badCart("优惠券已使用")
-				}
-				var coupon model.Coupon
-				if err := tx.First(&coupon, uc.CouponID).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						return badCart("优惠券不存在")
-					}
-					return err
-				}
-				if !couponInPeriod(&coupon, time.Now()) {
-					return badCart("优惠券不在有效期")
-				}
-				if amount < coupon.MinAmount {
-					return badCart("未达到优惠券使用门槛")
-				}
-				amount, _ = applyCouponDiscount(amount, &coupon)
-			}
-			if amount != *req.ExpectedAmount {
-				return &shopError{409, "订单金额已变化，请刷新后确认"}
-			}
-			var addr model.Address
-			if err := tx.Where("id = ? AND user_id = ?", req.AddressID, user).First(&addr).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return badCart("收货地址不存在，请重新选择")
-				}
-				return err
-			}
-			order = model.Order{OrderNo: generateOrderNo(), UserID: user, Status: model.OrderStatusPending, LifecycleVersion: 1, Amount: amount, UserCouponID: req.UserCouponID, Receiver: addr.Name, Phone: addr.Phone, Region: addr.Region, Detail: addr.Detail, Items: items}
-			if err := tx.Create(&order).Error; err != nil {
+			order, err = placeOrder(tx, user, req.AddressID, req.UserCouponID, items, req.ExpectedAmount)
+			if err != nil {
 				return err
 			}
 			if err := tx.Create(&model.CheckoutRequest{UserID: user, RequestID: req.RequestID, PayloadHash: payloadHash, OrderID: order.ID}).Error; err != nil {
@@ -164,6 +131,7 @@ func checkoutCart(db *gorm.DB) gin.HandlerFunc {
 			writeShopError(c, err)
 			return
 		}
+		invalidateOrderProducts(order)
 		c.JSON(http.StatusOK, gin.H{"order": order, "cart": cart})
 	}
 }

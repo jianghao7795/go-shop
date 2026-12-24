@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"sync"
@@ -284,5 +285,155 @@ func TestCartCheckoutConcurrentRetriesCreateOneOrder(t *testing.T) {
 	db.Model(&model.Order{}).Count(&count)
 	if count != 1 {
 		t.Fatalf("concurrent retry created %d orders", count)
+	}
+}
+
+func TestDirectPurchaseReservesAndSettlesOnce(t *testing.T) {
+	db, req, p := checkoutFixture(t)
+	req.Direct, req.Version = true, nil
+	req.Items[0].Quantity = 1
+	*req.ExpectedAmount = p.Price
+	first := cartRequest(t, checkoutCart(db), "alice", "POST", req)
+	requireStatus(t, first, 200)
+	var result struct{ Order model.Order }
+	if err := json.Unmarshal(first.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, cartRequest(t, checkoutCart(db), "alice", "POST", req), 200)
+	view := savedCart(t, db, "alice")
+	if len(view.Items) != 1 || view.Items[0].Quantity != 4 || view.Version != 1 {
+		t.Fatalf("direct checkout changed cart: %+v", view)
+	}
+	if err := db.First(&p, p.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if p.Stock != 9 || p.Sales != 0 {
+		t.Fatalf("reservation: stock=%d sales=%d", p.Stock, p.Sales)
+	}
+	for range 2 {
+		if err := markPaid(db, result.Order.ID, "direct-payment"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.First(&p, p.ID)
+	if p.Stock != 9 || p.Sales != 1 {
+		t.Fatalf("double settlement: %+v", p)
+	}
+}
+
+func TestCouponCoveredCheckoutAndRefund(t *testing.T) {
+	db, req, p := checkoutFixture(t)
+	coupon := model.Coupon{Title: "全额抵扣", Amount: 2500, StartAt: time.Now().Add(-time.Hour), EndAt: time.Now().Add(time.Hour)}
+	db.Create(&coupon)
+	uc := model.UserCoupon{UserID: "alice", CouponID: coupon.ID, Status: model.UserCouponStatusUnused}
+	db.Create(&uc)
+	*req.ExpectedAmount, req.UserCouponID = 0, uc.ID
+	requireStatus(t, cartRequest(t, checkoutCart(db), "alice", "POST", req), 200)
+	requireStatus(t, cartRequest(t, checkoutCart(db), "alice", "POST", req), 200)
+	var o model.Order
+	db.First(&o)
+	db.First(&p, p.ID)
+	db.First(&uc, uc.ID)
+	if o.Status != model.OrderStatusPaid || o.Amount != 0 || o.PaidAt == nil || o.PayMethod != "free" || o.PaymentStarted || o.ResourcesReserved || !o.StockDeducted || uc.Status != model.UserCouponStatusUsed || uc.UsedOrderNo != o.OrderNo || p.Stock != 8 || p.Sales != 2 {
+		t.Fatalf("incorrect free checkout: %+v %+v %+v", o, p, uc)
+	}
+	db.Model(&o).Updates(map[string]any{"status": model.OrderStatusAftersale, "aftersale_status": "requested", "aftersale_previous_status": model.OrderStatusPaid, "aftersale_type": "refund_only"})
+	requireStatus(t, lifecycleRequest(t, adminAftersale(db, newNotificationHub(), nil), o.ID, `{"action":"refund"}`), 200)
+	db.First(&p, p.ID)
+	db.First(&uc, uc.ID)
+	if p.Stock != 10 || p.Sales != 0 || uc.Status != model.UserCouponStatusUnused {
+		t.Fatal("free order refund did not restore resources")
+	}
+}
+
+func TestCheckoutReservationRelease(t *testing.T) {
+	for _, closeBy := range []string{"buyer", "expiry", "gateway"} {
+		t.Run(closeBy, func(t *testing.T) {
+			db, req, p := checkoutFixture(t)
+			coupon := model.Coupon{Title: "券", Amount: 100, StartAt: time.Now().Add(-time.Hour), EndAt: time.Now().Add(time.Hour)}
+			db.Create(&coupon)
+			uc := model.UserCoupon{CouponID: coupon.ID, UserID: "alice", Status: model.UserCouponStatusUnused}
+			db.Create(&uc)
+			req.UserCouponID = uc.ID
+			*req.ExpectedAmount -= coupon.Amount
+			requireStatus(t, cartRequest(t, checkoutCart(db), "alice", "POST", req), 200)
+			var o model.Order
+			db.First(&o)
+			db.First(&uc, uc.ID)
+			if !o.ResourcesReserved || uc.Status != model.UserCouponStatusReserved {
+				t.Fatal("missing reservation")
+			}
+			req.Direct, req.Version, req.RequestID = true, nil, "second"
+			requireStatus(t, cartRequest(t, checkoutCart(db), "alice", "POST", req), 400)
+			db.First(&p, p.ID)
+			if p.Stock != 8 {
+				t.Fatal("failed coupon reservation consumed more stock")
+			}
+			for range 2 {
+				switch closeBy {
+				case "buyer":
+					if _, err := cancelPendingOrder(context.Background(), db, nil, o.ID, nil); err != nil {
+						t.Fatal(err)
+					}
+				case "expiry":
+					if _, _, err := processPaymentBatch(context.Background(), db, nil, newNotificationHub(), 0, time.Now().Add(paymentWindow+time.Minute)); err != nil {
+						t.Fatal(err)
+					}
+				case "gateway":
+					payer := &mockPayer{query: func(context.Context, string) (string, string, string, error) { return alipayStatusClosed, "", "", nil }}
+					if err := syncOrderPayment(context.Background(), db, payer, &o); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			db.First(&o, o.ID)
+			db.First(&p, p.ID)
+			db.First(&uc, uc.ID)
+			if o.Status != model.OrderStatusCancelled || o.ResourcesReserved || p.Stock != 10 || uc.Status != model.UserCouponStatusUnused || uc.UsedOrderNo != "" {
+				t.Fatalf("unreleased resources: %+v %+v %+v", o, p, uc)
+			}
+			requireStatus(t, cartRequest(t, checkoutCart(db), "alice", "POST", req), 200)
+		})
+	}
+}
+
+func TestLegacyFreeOrderCheckout(t *testing.T) {
+	db, req, p := checkoutFixture(t)
+	coupon := model.Coupon{Title: "满额券", Amount: 2000, StartAt: time.Now().Add(-time.Hour), EndAt: time.Now().Add(time.Hour)}
+	db.Create(&coupon)
+	uc := model.UserCoupon{UserID: "alice", CouponID: coupon.ID, Status: model.UserCouponStatusUnused}
+	db.Create(&uc)
+	o := model.Order{OrderNo: "old-free", UserID: "alice", Status: model.OrderStatusPending, UserCouponID: uc.ID, Receiver: "Alice", Phone: "13800000000", Region: "上海", Detail: "1号", Items: req.Items}
+	db.Create(&o)
+	for range 2 {
+		if err := syncOrderPayment(context.Background(), db, nil, &o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.First(&p, p.ID)
+	db.First(&uc, uc.ID)
+	if o.Status != model.OrderStatusPaid || o.PayMethod != "free" || o.PaymentStarted || p.Stock != 8 || p.Sales != 2 || uc.Status != model.UserCouponStatusUsed {
+		t.Fatalf("legacy free order was not settled once: %+v %+v %+v", o, p, uc)
+	}
+}
+
+func TestBothCheckoutPathsRejectInvalidAddress(t *testing.T) {
+	db, req, p := checkoutFixture(t)
+	foreign := model.Address{UserID: "bob", Name: "Bob"}
+	db.Create(&foreign)
+	deleted := model.Address{UserID: "alice", Name: "Alice"}
+	db.Create(&deleted)
+	db.Delete(&deleted)
+	for _, id := range []uint{0, deleted.ID, foreign.ID} {
+		req.AddressID = id
+		for _, h := range []gin.HandlerFunc{createOrder(db), checkoutCart(db)} {
+			requireStatus(t, cartRequest(t, h, "alice", "POST", req), 400)
+		}
+	}
+	var count int64
+	db.Model(&model.Order{}).Count(&count)
+	db.First(&p, p.ID)
+	if count != 0 || p.Stock != 10 || savedCart(t, db, "alice").Version != 1 {
+		t.Fatal("invalid address changed order, inventory or cart")
 	}
 }

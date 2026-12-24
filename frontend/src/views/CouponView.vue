@@ -105,7 +105,7 @@ onMounted(load);
             <div class="coupon-info">
               <h3>{{ m.title }}</h3>
               <p>{{ m.condition }}</p>
-              <p v-if="m.status !== 'unused'" class="coupon-used-tip">已使用</p>
+              <p v-if="m.status !== 'unused'" class="coupon-used-tip">{{ m.status === 'reserved' ? '待付款订单已占用' : '已使用' }}</p>
             </div>
           </div>
         </div>

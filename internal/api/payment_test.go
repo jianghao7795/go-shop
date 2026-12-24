@@ -430,7 +430,7 @@ func TestPayOrderNotPending(t *testing.T) {
 
 func TestPayOrderPrecreateErrorGeneric(t *testing.T) {
 	db := newTestDB(t)
-	order := model.Order{OrderNo: "O102", UserID: "", Status: model.OrderStatusPending}
+	order := model.Order{OrderNo: "O102", UserID: "", Status: model.OrderStatusPending, Amount: 100}
 	db.Create(&order)
 	payer := &mockPayer{preCreate: func(ctx context.Context, o, a, s string) (string, error) {
 		return "", fmt.Errorf("alipay raw secret detail")

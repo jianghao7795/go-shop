@@ -22,8 +22,7 @@ import (
 	"shop/internal/model"
 )
 
-// markPaid 幂等落库：仅当订单仍是待付款时，认领为已支付并扣减库存。
-// 支付时才扣库存以杜绝超卖；任一商品库存不足则整单标记售后（退款），不扣库存。
+// markPaid settles reserved orders and reconciles older payments already in flight.
 func markPaid(db *gorm.DB, orderID uint, tradeNo string) error {
 	if tradeNo == "" {
 		return fmt.Errorf("支付宝交易号为空")
@@ -50,54 +49,28 @@ func markPaid(db *gorm.DB, orderID uint, tradeNo string) error {
 		if err := tx.First(&order, orderID).Error; err != nil {
 			return err
 		}
-		if err := tx.SavePoint("inventory").Error; err != nil {
-			return err
-		}
-		unavailable := false
-		for _, it := range order.Items {
-			if it.ProductID <= 0 || it.Quantity <= 0 {
-				continue
-			}
-			q := tx.Model(&model.Product{}).Where("id = ? AND stock >= ?", it.ProductID, it.Quantity)
-			if it.SkuID > 0 {
-				q = tx.Model(&model.ProductSku{}).Where("id = ? AND stock >= ?", it.SkuID, it.Quantity)
-			}
-			r := q.Update("stock", gorm.Expr("stock - ?", it.Quantity))
-			if r.Error != nil {
-				return r.Error
-			}
-			if r.RowsAffected == 0 {
-				unavailable = true
-				break
-			}
-		}
-		if !unavailable && order.UserCouponID > 0 {
-			used := model.UserCoupon{Status: model.UserCouponStatusUsed, UsedOrderNo: order.OrderNo, UsedAt: &now}
-			r := tx.Model(&model.UserCoupon{}).Where("id = ? AND user_id = ? AND status = ?", order.UserCouponID, order.UserID, model.UserCouponStatusUnused).
-				Select("Status", "UsedOrderNo", "UsedAt").Updates(used)
-			if r.Error != nil {
-				return r.Error
-			}
-			unavailable = r.RowsAffected == 0
-		}
-		if unavailable {
-			if err := tx.RollbackTo("inventory").Error; err != nil {
+		if !order.ResourcesReserved {
+			// Older QR codes may already have been paid before the upgrade.
+			if err := tx.SavePoint("inventory").Error; err != nil {
 				return err
 			}
-			updates := model.Order{
-				Status: model.OrderStatusAftersale, AftersaleType: "refund_only", AftersaleStatus: "requested",
-				AftersalePreviousStatus: model.OrderStatusPending, AftersaleReason: "支付成功，但库存或优惠券不可用，请原路退款",
-			}
-			return tx.Model(&order).Select("Status", "AftersaleType", "AftersaleStatus", "AftersalePreviousStatus", "AftersaleReason").Updates(updates).Error
-		}
-		for _, it := range order.Items {
-			if it.ProductID > 0 && it.Quantity > 0 {
-				if err := tx.Model(&model.Product{}).Where("id = ?", it.ProductID).Update("sales", gorm.Expr("sales + ?", it.Quantity)).Error; err != nil {
+			if err := reserveResources(tx, &order); err != nil {
+				var unavailable *shopError
+				if !errors.As(err, &unavailable) {
 					return err
 				}
+				if err := tx.RollbackTo("inventory").Error; err != nil {
+					return err
+				}
+				order.Status, order.AftersaleType, order.AftersaleStatus = model.OrderStatusAftersale, "refund_only", "requested"
+				order.AftersalePreviousStatus, order.AftersaleReason = model.OrderStatusPending, "支付成功，但库存或优惠券不可用，请原路退款"
+				return tx.Save(&order).Error
 			}
 		}
-		return tx.Model(&order).Update("stock_deducted", true).Error
+		if err := settleReserved(tx, &order, "alipay", tradeNo); err != nil {
+			return err
+		}
+		return tx.Save(&order).Error
 	})
 	if err == nil {
 		for _, it := range order.Items {

@@ -146,9 +146,11 @@ func createOrderCtx(t *testing.T, body string) (*gin.Context, *httptest.Response
 
 func TestCreateOrderInsufficientStock(t *testing.T) {
 	db := newTestDB(t)
+	addr := model.Address{Name: "收货人", Phone: "13800000000", Region: "上海", Detail: "1号"}
+	db.Create(&addr)
 	p := model.Product{Name: "A", Price: 1000, Stock: 1, OnShelf: true}
 	db.Create(&p)
-	c, w := createOrderCtx(t, fmt.Sprintf(`{"items":[{"productId":%d,"quantity":2}]}`, p.ID))
+	c, w := createOrderCtx(t, fmt.Sprintf(`{"addressId":%d,"items":[{"productId":%d,"quantity":2}]}`, addr.ID, p.ID))
 	createOrder(db)(c)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (body=%s)", w.Code, w.Body.String())
@@ -162,9 +164,11 @@ func TestCreateOrderInsufficientStock(t *testing.T) {
 
 func TestCreateOrderSufficientStock(t *testing.T) {
 	db := newTestDB(t)
+	addr := model.Address{Name: "收货人", Phone: "13800000000", Region: "上海", Detail: "1号"}
+	db.Create(&addr)
 	p := model.Product{Name: "A", Price: 1000, Stock: 5, OnShelf: true}
 	db.Create(&p)
-	c, w := createOrderCtx(t, fmt.Sprintf(`{"items":[{"productId":%d,"quantity":2}]}`, p.ID))
+	c, w := createOrderCtx(t, fmt.Sprintf(`{"addressId":%d,"items":[{"productId":%d,"quantity":2}]}`, addr.ID, p.ID))
 	createOrder(db)(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body=%s)", w.Code, w.Body.String())

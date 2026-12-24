@@ -143,68 +143,17 @@ func createOrder(db *gorm.DB) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"message": msg})
 			return
 		}
-		// 下单时软校验库存（支付时才真正扣减）。
-		quantities := map[[2]int]int{}
-		for _, it := range items {
-			key := [2]int{it.ProductID, it.SkuID}
-			quantities[key] += it.Quantity
-			stock := prodMap[it.ProductID].Stock
-			if it.SkuID > 0 {
-				stock = skuMap[it.SkuID].Stock
-			}
-			if stock < quantities[key] {
-				c.JSON(http.StatusBadRequest, gin.H{"message": "「" + prodMap[it.ProductID].Name + "」库存不足"})
-				return
-			}
-		}
-		var amount model.Price
-		for _, item := range items {
-			amount += item.Price * model.Price(item.Quantity)
-		}
-		var userCouponID uint
-		var coupon model.Coupon
-		if req.UserCouponID > 0 {
-			var uc model.UserCoupon
-			if db.Where("id = ? AND user_id = ?", req.UserCouponID, currentUser(c)).First(&uc).Error != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"message": "优惠券不存在"})
-				return
-			}
-			if uc.Status != model.UserCouponStatusUnused {
-				c.JSON(http.StatusBadRequest, gin.H{"message": "优惠券已使用"})
-				return
-			}
-			if db.Where("id = ?", uc.CouponID).First(&coupon).Error != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"message": "优惠券不存在"})
-				return
-			}
-			if !couponInPeriod(&coupon, time.Now()) {
-				c.JSON(http.StatusBadRequest, gin.H{"message": "优惠券不在有效期"})
-				return
-			}
-			userCouponID = uc.ID
-			amount, _ = applyCouponDiscount(amount, &coupon)
-		}
-		var addr model.Address
-		if req.AddressID > 0 {
-			db.Where("id = ? AND user_id = ?", req.AddressID, currentUser(c)).First(&addr)
-		}
-		order := model.Order{
-			LifecycleVersion: 1,
-			OrderNo:          generateOrderNo(),
-			UserID:           currentUser(c),
-			Status:           model.OrderStatusPending,
-			Amount:           amount,
-			UserCouponID:     userCouponID,
-			Receiver:         addr.Name,
-			Phone:            addr.Phone,
-			Region:           addr.Region,
-			Detail:           addr.Detail,
-			Items:            items,
-		}
-		if err := db.Create(&order).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"message": "下单失败，请稍后重试"})
+		var order model.Order
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			order, err = placeOrder(tx, currentUser(c), req.AddressID, req.UserCouponID, items, nil)
+			return err
+		})
+		if err != nil {
+			writeShopError(c, err)
 			return
 		}
+		invalidateOrderProducts(order)
 		c.JSON(http.StatusOK, order)
 	}
 }
@@ -340,17 +289,31 @@ func payOrder(db *gorm.DB, payer alipayPayer, payDisabled string) gin.HandlerFun
 		if !dbRequired(c, db) {
 			return
 		}
+		id, err := strconv.ParseUint(c.Param("id"), 10, strconv.IntSize)
+		if err != nil || id == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "无效的订单"})
+			return
+		}
+		var existing model.Order
+		lookup := db.WithContext(c.Request.Context()).Where("id = ? AND user_id = ? AND amount = 0", id, currentUser(c)).Limit(1).Find(&existing)
+		if lookup.Error != nil {
+			writeShopError(c, lookup.Error)
+			return
+		}
+		if lookup.RowsAffected == 1 && existing.Status == model.OrderStatusPending {
+			if err := resolveFreeOrder(db.WithContext(c.Request.Context()), &existing); err != nil {
+				writeShopError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, paymentStatusResponse(existing))
+			return
+		}
 		if payer == nil {
 			msg := payDisabled
 			if msg == "" {
 				msg = "支付未配置"
 			}
 			c.JSON(http.StatusServiceUnavailable, gin.H{"message": msg})
-			return
-		}
-		id, err := strconv.ParseUint(c.Param("id"), 10, strconv.IntSize)
-		if err != nil || id == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"message": "无效的订单"})
 			return
 		}
 		order, err := preparePayment(c.Request.Context(), db, payer, uint(id), currentUser(c))
@@ -389,6 +352,11 @@ func payOrderStatus(db *gorm.DB, payer alipayPayer) gin.HandlerFunc {
 		}
 		if err := syncOrderPayment(c.Request.Context(), db, payer, &order); err != nil {
 			logx.L().Errorf("alipay sync failed: order %s: %v", order.OrderNo, err)
+			var problem *shopError
+			if errors.As(err, &problem) {
+				writeShopError(c, err)
+				return
+			}
 			if errors.Is(err, errPaymentQuery) {
 				c.JSON(http.StatusBadGateway, gin.H{"message": "支付状态查询失败，请稍后重试"})
 			} else {

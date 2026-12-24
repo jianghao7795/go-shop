@@ -273,15 +273,17 @@ func TestAdminCannotForgePaidState(t *testing.T) {
 
 func TestCreateOrderRequiresSkuAndAggregatesQuantity(t *testing.T) {
 	db := newTestDB(t)
+	addr := model.Address{Name: "收货人", Phone: "13800000000", Region: "上海", Detail: "1号"}
+	db.Create(&addr)
 	p := model.Product{Name: "sku", Stock: 20, Price: 1000, OnShelf: true}
 	db.Create(&p)
 	sku := model.ProductSku{ProductID: p.ID, Specs: "红色", Price: 1500, Stock: 3}
 	db.Create(&sku)
-	w := lifecycleRequest(t, createOrder(db), 0, fmt.Sprintf(`{"items":[{"productId":%d,"quantity":1}]}`, p.ID))
+	w := lifecycleRequest(t, createOrder(db), 0, fmt.Sprintf(`{"addressId":%d,"items":[{"productId":%d,"quantity":1}]}`, addr.ID, p.ID))
 	requireStatus(t, w, 400)
-	w = lifecycleRequest(t, createOrder(db), 0, fmt.Sprintf(`{"items":[{"productId":%d,"skuId":%d,"quantity":2},{"productId":%d,"skuId":%d,"quantity":2}]}`, p.ID, sku.ID, p.ID, sku.ID))
+	w = lifecycleRequest(t, createOrder(db), 0, fmt.Sprintf(`{"addressId":%d,"items":[{"productId":%d,"skuId":%d,"quantity":2},{"productId":%d,"skuId":%d,"quantity":2}]}`, addr.ID, p.ID, sku.ID, p.ID, sku.ID))
 	requireStatus(t, w, 400)
-	w = lifecycleRequest(t, createOrder(db), 0, fmt.Sprintf(`{"items":[{"productId":%d,"skuId":%d,"quantity":2,"price":1}]}`, p.ID, sku.ID))
+	w = lifecycleRequest(t, createOrder(db), 0, fmt.Sprintf(`{"addressId":%d,"items":[{"productId":%d,"skuId":%d,"quantity":2,"price":1}]}`, addr.ID, p.ID, sku.ID))
 	requireStatus(t, w, 200)
 	var o model.Order
 	if err := json.Unmarshal(w.Body.Bytes(), &o); err != nil {

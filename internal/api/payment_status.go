@@ -36,9 +36,39 @@ func paymentStatusResponse(order model.Order) gin.H {
 	return gin.H{"status": orderPaymentStatus(order), "orderStatus": order.Status, "expiresAt": order.CreatedAt.Add(paymentWindow), "serverTime": time.Now()}
 }
 
+// Pre-upgrade orders could remain pending even after a coupon covered the total.
+func resolveFreeOrder(db *gorm.DB, order *model.Order) error {
+	if order.Status != model.OrderStatusPending {
+		return nil
+	}
+	updated, err := changeOrder(db, order.ID, &order.UserID, func(tx *gorm.DB, o *model.Order) error {
+		if o.Status != model.OrderStatusPending {
+			return nil
+		}
+		if o.PaymentClosing || !time.Now().Before(o.CreatedAt.Add(paymentWindow)) || o.Receiver == "" || o.Phone == "" || o.Region == "" || o.Detail == "" {
+			if err := closePending(tx, o.ID, nil); err != nil {
+				return err
+			}
+			return tx.First(o, o.ID).Error
+		}
+		if err := reserveResources(tx, o); err != nil {
+			return err
+		}
+		return settleReserved(tx, o, "free", "")
+	})
+	if err == nil {
+		*order = updated
+		invalidateOrderProducts(updated)
+	}
+	return err
+}
+
 // syncOrderPayment is used by the cashier and the background reconciliation task.
-// Only the gateway's verified result can settle a pending order.
+// Positive payments require a verified gateway result.
 func syncOrderPayment(ctx context.Context, db *gorm.DB, payer alipayPayer, order *model.Order) error {
+	if order.Status == model.OrderStatusPending && order.Amount == 0 && len(order.Items) != 0 {
+		return resolveFreeOrder(db.WithContext(ctx), order)
+	}
 	if order.Status != model.OrderStatusPending || payer == nil {
 		return nil
 	}
@@ -56,9 +86,10 @@ func syncOrderPayment(ctx context.Context, db *gorm.DB, payer alipayPayer, order
 			return err
 		}
 	case alipayStatusClosed:
-		if err := ctxDB.Model(&model.Order{}).Where("id = ? AND status = ?", order.ID, model.OrderStatusPending).Update("status", model.OrderStatusCancelled).Error; err != nil {
+		if err := ctxDB.Transaction(func(tx *gorm.DB) error { return closePending(tx, order.ID, nil) }); err != nil {
 			return err
 		}
+		invalidateOrderProducts(*order)
 	}
 	// A callback or cancellation may have changed the order during the query.
 	return ctxDB.First(order, order.ID).Error
@@ -69,7 +100,7 @@ func syncOrderPayment(ctx context.Context, db *gorm.DB, payer alipayPayer, order
 func processPaymentBatch(ctx context.Context, db *gorm.DB, payer alipayPayer, hub *notificationHub, afterID uint, now time.Time) (uint, paymentBatchStats, error) {
 	var stats paymentBatchStats
 	eligible := func() *gorm.DB {
-		return db.WithContext(ctx).Model(&model.Order{}).Where("status = ? AND (payment_started = ? OR payment_closing = ? OR created_at <= ?)", model.OrderStatusPending, true, true, now.Add(-paymentWindow))
+		return db.WithContext(ctx).Model(&model.Order{}).Where("status = ? AND (amount = 0 OR payment_started = ? OR payment_closing = ? OR created_at <= ?)", model.OrderStatusPending, true, true, now.Add(-paymentWindow))
 	}
 	var orders []model.Order
 	started := time.Now()
@@ -100,7 +131,7 @@ func processPaymentBatch(ctx context.Context, db *gorm.DB, payer alipayPayer, hu
 			return afterID, stats, err
 		}
 		previousStatus := order.Status
-		if payer != nil && order.PaymentStarted {
+		if (order.Amount == 0 && len(order.Items) != 0) || (payer != nil && order.PaymentStarted) {
 			if err := syncOrderPayment(ctx, db, payer, &order); err != nil {
 				logx.L().Warnf("reconcile payment %s: %v", order.OrderNo, err)
 			}

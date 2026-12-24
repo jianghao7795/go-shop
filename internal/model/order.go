@@ -54,6 +54,7 @@ type Order struct {
 	PaymentClosing          bool             `json:"-" gorm:"not null;default:false"`
 	PaymentQR               string           `json:"-" gorm:"type:text"`
 	StockDeducted           bool             `json:"-"`
+	ResourcesReserved       bool             `json:"-" gorm:"not null;default:false"`
 	LifecycleVersion        int              `json:"-" gorm:"default:0"`
 	Carrier                 string           `json:"carrier" gorm:"size:64"`
 	TrackingNo              string           `json:"trackingNo" gorm:"size:128"`

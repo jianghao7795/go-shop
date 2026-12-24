@@ -98,6 +98,7 @@ async function createPayment() {
     const r = await http.post("/api/orders/" + order.value.id + "/pay", undefined, { signal: controller.signal, timeout: 15000 });
     if (version !== generation || !active) return;
     setTiming(r.data);
+    if (r.data.orderStatus && r.data.orderStatus !== "pending") { order.value.status = r.data.orderStatus; return; }
     if (!r.data.qrImage) { paymentError.value = "暂未获取到收款码，请重试"; return; }
     if (!expired.value) qrImage.value = r.data.qrImage;
     schedulePoll();

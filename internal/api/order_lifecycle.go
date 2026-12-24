@@ -119,7 +119,7 @@ func cancelPendingOrder(ctx context.Context, db *gorm.DB, payer alipayPayer, id 
 	if err != nil || o.Status == model.OrderStatusCancelled {
 		return o, err
 	}
-	if closer, ok := payer.(alipayCloser); ok {
+	if closer, ok := payer.(alipayCloser); ok && o.PaymentStarted {
 		callCtx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 		err = closer.Close(callCtx, o.OrderNo)
 		cancel()
@@ -129,17 +129,18 @@ func cancelPendingOrder(ctx context.Context, db *gorm.DB, payer alipayPayer, id 
 	} else if o.PaymentStarted {
 		err = fmt.Errorf("支付关单服务暂不可用，请稍后重试")
 	}
-	updates := map[string]any{}
 	if err == nil {
-		updates["status"] = model.OrderStatusCancelled
-		updates["payment_closing"] = false
-	}
-	if finishErr := finishGatewayCall(ctx, db, o, updates); finishErr != nil {
-		return o, finishErr
-	}
-	if err == nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if err := db.WithContext(cleanup).Transaction(func(tx *gorm.DB) error { return closePending(tx, id, &o.PaymentGatewayUntil) }); err != nil {
+			return o, err
+		}
 		o.Status = model.OrderStatusCancelled
+		invalidateOrderProducts(o)
 		return o, nil
+	}
+	if finishErr := finishGatewayCall(ctx, db, o, map[string]any{}); finishErr != nil {
+		return o, finishErr
 	}
 	if payer != nil {
 		if status, tradeNo, amount, queryErr := payer.Query(ctx, o.OrderNo); queryErr == nil && (status == alipayStatusSuccess || status == alipayStatusFinished) && alipayAmountMatches(amount, o.Amount) {
