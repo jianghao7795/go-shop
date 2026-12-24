@@ -36,6 +36,10 @@ async function open(o: Order) {
 async function act(action: string) {
   if (!current.value || busy.value) return;
   const id = current.value.id;
+  if (["inspection_issue", "close_issue"].includes(action) && !form.note.trim()) { showToast("请填写异常情况或协商结果"); return; }
+  if (action === "close_issue") {
+    try { await showConfirmDialog({ title: "关闭退货申请", message: "请确认已与买家协商。关闭后订单将恢复原状态。" }); } catch { return; }
+  }
   if (action === "refund") {
     try { await showConfirmDialog({ title: "确认整单退款", message: "将向买家原路退还 ¥" + current.value.amount.toFixed(2) + "。退货订单请先验收；勾选回库后会恢复库存。" }); }
     catch { return; }
@@ -48,7 +52,7 @@ async function act(action: string) {
     else await http.post("/api/admin/orders/" + id + "/aftersale", { action, note: form.note, returnAddress: form.returnAddress, restock: form.restock });
     showToast("处理成功");
     current.value = (await http.get("/api/admin/orders/" + id)).data;
-    form.text = "";
+    form.text = ""; form.note = ""; form.restock = false;
     await load();
   } catch (e) {
     showToast(errMsg(e, "操作失败"));
@@ -106,17 +110,20 @@ onMounted(load);
           <van-cell title="售后进度" :value="aftersaleStatuses[current.aftersaleStatus] || current.aftersaleStatus" />
           <van-cell title="售后类型" :value="current.aftersaleType === 'return_refund' ? '退货退款' : '仅退款'" />
           <van-cell title="申请原因" :label="current.aftersaleReason" />
+          <van-cell v-if="current.inspectionNote" title="验收异常原因" :label="current.inspectionNote" />
           <van-cell v-if="current.aftersaleNote" title="处理备注" :label="current.aftersaleNote" />
           <van-cell v-if="current.returnAddress" title="退货地址" :label="current.returnAddress" />
           <van-cell v-if="current.returnTrackingNo" title="买家退货运单" :value="current.returnCarrier" :label="current.returnTrackingNo" />
           <template v-if="current.status === 'aftersale'">
-            <van-field v-model="form.note" label="处理备注" type="textarea" maxlength="500" placeholder="驳回时必须填写原因" />
+            <van-field v-model="form.note" label="处理备注" type="textarea" maxlength="500" placeholder="驳回、登记异常或协商关闭时请填写说明" />
             <van-field v-if="current.aftersaleType === 'return_refund' && current.aftersaleStatus === 'requested'" v-model="form.returnAddress" label="退货地址" type="textarea" maxlength="500" />
-            <van-checkbox v-if="current.aftersaleType === 'return_refund' && current.aftersaleStatus !== 'refunding'" v-model="form.restock" style="margin:16px">已验收，可售商品退回库存</van-checkbox>
+            <van-checkbox v-if="current.aftersaleType === 'return_refund' && current.returnTrackingNo && ['returning', 'inspection_issue'].includes(current.aftersaleStatus)" v-model="form.restock" style="margin:16px">已验收，可售商品退回库存</van-checkbox>
             <div class="panel-actions">
-              <van-button v-if="current.aftersaleStatus === 'requested'" :disabled="busy" @click="act('reject')">驳回申请</van-button>
+              <van-button v-if="current.aftersaleStatus === 'returning' && current.returnTrackingNo" :disabled="busy" @click="act('inspection_issue')">登记验收异常</van-button>
+              <van-button v-if="current.aftersaleStatus === 'inspection_issue'" :disabled="busy" @click="act('close_issue')">协商后关闭申请</van-button>
+              <van-button v-if="current.aftersaleStatus === 'requested' && ['paid','shipped','completed','finished'].includes(current.aftersalePreviousStatus)" :disabled="busy" @click="act('reject')">驳回申请</van-button>
               <van-button v-if="current.aftersaleStatus === 'requested' && current.aftersaleType === 'return_refund'" type="primary" :loading="busy" @click="act('approve_return')">同意退货</van-button>
-              <van-button v-if="current.aftersaleType === 'refund_only' || (current.aftersaleStatus === 'returning' && current.returnTrackingNo) || current.aftersaleStatus === 'refunding'" type="danger" :loading="busy" @click="act('refund')">{{ current.aftersaleStatus === 'refunding' ? '重试确认退款' : '确认原路退款' }}</van-button>
+              <van-button v-if="current.aftersaleType === 'refund_only' || (['returning', 'inspection_issue'].includes(current.aftersaleStatus) && current.returnTrackingNo) || current.aftersaleStatus === 'refunding'" type="danger" :loading="busy" @click="act('refund')">{{ current.aftersaleStatus === 'refunding' ? '重试确认退款' : '确认原路退款' }}</van-button>
             </div>
           </template>
         </template>

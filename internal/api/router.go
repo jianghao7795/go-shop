@@ -60,6 +60,7 @@ func newRouter(db *gorm.DB, databaseReady bool, hub *notificationHub, payer alip
 	protected.PUT("/orders/:id/status", updateOrderStatus(db, hub, payer))
 	protected.POST("/orders/:id/aftersale", applyAftersale(db, hub))
 	protected.PUT("/orders/:id/return", submitReturn(db))
+	protected.POST("/orders/:id/aftersale/withdraw", withdrawAftersale(db, hub))
 	protected.GET("/coupons", listCoupons(db, databaseReady))
 	protected.GET("/coupons/mine", listMyCoupons(db))
 	protected.POST("/coupons/:id/claim", claimCoupon(db))

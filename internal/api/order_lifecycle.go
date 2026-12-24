@@ -19,6 +19,7 @@ import (
 )
 
 const paymentWindow = 30 * time.Minute
+const returnShippingWindow = 7 * 24 * time.Hour
 
 // migrateOrderLifecycle is transactional and restart-safe. Legacy aftersales have no
 // reliable inventory history, so they are refundable but never automatically restocked.
@@ -28,6 +29,18 @@ func migrateOrderLifecycle(db *gorm.DB) error {
 			return err
 		}
 		if err := tx.Model(&model.Order{}).Where("lifecycle_version = 0 AND status = ?", model.OrderStatusPending).Update("payment_started", true).Error; err != nil {
+			return err
+		}
+		// Older open inspection cases stored their finding in the general reply field.
+		openIssues := tx.Model(&model.Order{}).Where("aftersale_status = ? AND COALESCE(aftersale_note, '') <> ''", "inspection_issue")
+		if err := openIssues.Session(&gorm.Session{}).Where("COALESCE(inspection_note, '') = ''").UpdateColumn("inspection_note", gorm.Expr("aftersale_note")).Error; err != nil {
+			return err
+		}
+		if err := openIssues.Where("inspection_note = aftersale_note").UpdateColumn("aftersale_note", "").Error; err != nil {
+			return err
+		}
+		// Give existing approved returns a full shipping window on upgrade.
+		if err := tx.Model(&model.Order{}).Where("status = ? AND aftersale_status = ? AND return_deadline IS NULL AND COALESCE(return_tracking_no, '') = ''", model.OrderStatusAftersale, "returning").Update("return_deadline", time.Now().Add(returnShippingWindow)).Error; err != nil {
 			return err
 		}
 		legacyAftersale := model.Order{AftersaleType: "refund_only", AftersaleStatus: "requested", AftersaleReason: "历史售后订单，请核实支付和退货情况"}
@@ -161,6 +174,9 @@ func startOrderExpiry(db *gorm.DB, payer alipayPayer, hub *notificationHub) {
 	defer ticker.Stop()
 	var cursor uint
 	for range ticker.C {
+		if err := expireUnsentReturns(db, hub, time.Now()); err != nil {
+			logx.L().Warnf("expire unsent returns: %v", err)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		next, stats, err := processPaymentBatch(ctx, db, payer, hub, cursor, time.Now())
 		cancel()
@@ -203,7 +219,8 @@ func applyAftersale(db *gorm.DB, hub *notificationHub) gin.HandlerFunc {
 			}
 			o.AftersalePreviousStatus, o.Status = o.Status, model.OrderStatusAftersale
 			o.AftersaleType, o.AftersaleReason, o.AftersaleStatus = req.Type, req.Reason, "requested"
-			o.AftersaleNote, o.ReturnAddress, o.ReturnCarrier, o.ReturnTrackingNo = "", "", "", ""
+			o.AftersaleNote, o.InspectionNote, o.ReturnAddress, o.ReturnCarrier, o.ReturnTrackingNo = "", "", "", "", ""
+			o.ReturnDeadline = nil
 			return nil
 		})
 		if err == nil {
@@ -211,6 +228,55 @@ func applyAftersale(db *gorm.DB, hub *notificationHub) gin.HandlerFunc {
 		}
 		orderResult(c, o, err)
 	}
+}
+
+func buyerAftersale(status string) bool {
+	switch status {
+	case model.OrderStatusPaid, model.OrderStatusShipped, model.OrderStatusCompleted, model.OrderStatusFinished:
+		return true
+	}
+	return false
+}
+
+func withdrawAftersale(db *gorm.DB, hub *notificationHub) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := lifecycleID(c, db)
+		if !ok {
+			return
+		}
+		user := currentUser(c)
+		o, err := changeOrder(db, id, &user, func(tx *gorm.DB, o *model.Order) error {
+			if o.Status != model.OrderStatusAftersale || !buyerAftersale(o.AftersalePreviousStatus) || (o.AftersaleStatus != "requested" && o.AftersaleStatus != "returning") || o.ReturnTrackingNo != "" {
+				return fmt.Errorf("当前售后不能撤回")
+			}
+			o.Status, o.AftersaleStatus, o.ReturnDeadline = o.AftersalePreviousStatus, "withdrawn", nil
+			return nil
+		})
+		if err == nil {
+			notify(db, hub, user, model.NotificationTypeOrder, "售后申请已撤回", "订单 "+o.OrderNo+" 已恢复原状态", o.OrderNo)
+		}
+		orderResult(c, o, err)
+	}
+}
+
+func expireUnsentReturns(db *gorm.DB, hub *notificationHub, now time.Time) error {
+	eligible := func() *gorm.DB {
+		return db.Model(&model.Order{}).Where("status = ? AND aftersale_status = ? AND return_deadline <= ? AND COALESCE(return_tracking_no, '') = '' AND aftersale_previous_status IN ?", model.OrderStatusAftersale, "returning", now, []string{model.OrderStatusShipped, model.OrderStatusCompleted, model.OrderStatusFinished})
+	}
+	var orders []model.Order
+	if err := eligible().Select("id", "user_id", "order_no").Order("id").Limit(100).Find(&orders).Error; err != nil {
+		return err
+	}
+	for _, o := range orders {
+		result := eligible().Where("id = ?", o.ID).Updates(map[string]any{"status": gorm.Expr("aftersale_previous_status"), "aftersale_status": "expired", "return_deadline": nil})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 1 {
+			notify(db, hub, o.UserID, model.NotificationTypeOrder, "退货申请已逾期关闭", "订单 "+o.OrderNo+" 未在期限内提交运单，已恢复原状态", o.OrderNo)
+		}
+	}
+	return nil
 }
 
 func submitReturn(db *gorm.DB) gin.HandlerFunc {
@@ -232,6 +298,10 @@ func submitReturn(db *gorm.DB) gin.HandlerFunc {
 			if o.Status != model.OrderStatusAftersale || o.AftersaleStatus != "returning" {
 				return fmt.Errorf("当前售后不能填写退货运单")
 			}
+			if o.ReturnDeadline != nil && !time.Now().Before(*o.ReturnDeadline) {
+				return fmt.Errorf("已超过退货运单提交期限")
+			}
+			o.ReturnDeadline = nil
 			o.ReturnCarrier, o.ReturnTrackingNo = strings.TrimSpace(req.Carrier), strings.TrimSpace(req.TrackingNo)
 			return nil
 		})
@@ -280,15 +350,27 @@ func adminAftersale(db *gorm.DB, hub *notificationHub, payer alipayPayer) gin.Ha
 				if o.AftersaleStatus != "requested" || o.AftersaleType != "return_refund" || req.ReturnAddress == "" {
 					return fmt.Errorf("请为待审核退货申请填写退货地址")
 				}
-				o.AftersaleStatus, o.ReturnAddress = "returning", req.ReturnAddress
+				deadline := time.Now().Add(returnShippingWindow)
+				o.AftersaleStatus, o.ReturnAddress, o.ReturnDeadline = "returning", req.ReturnAddress, &deadline
+			case "inspection_issue":
+				if o.AftersaleStatus != "returning" || o.ReturnTrackingNo == "" || req.Note == "" {
+					return fmt.Errorf("请在收到退货后填写验收异常原因")
+				}
+				o.AftersaleStatus, o.InspectionNote, o.AftersaleNote = "inspection_issue", req.Note, ""
+				return nil
+			case "close_issue":
+				if o.AftersaleStatus != "inspection_issue" || req.Note == "" || !buyerAftersale(o.AftersalePreviousStatus) {
+					return fmt.Errorf("请填写验收异常协商处理结果")
+				}
+				o.Status, o.AftersaleStatus = o.AftersalePreviousStatus, "closed_issue"
 			case "refund":
 				if o.AftersaleStatus == "refunding" {
 					return nil
 				} // retry with the persisted refund decision
-				if o.AftersaleStatus != "requested" && o.AftersaleStatus != "returning" {
+				if o.AftersaleStatus != "requested" && o.AftersaleStatus != "returning" && o.AftersaleStatus != "inspection_issue" {
 					return fmt.Errorf("当前售后状态不能退款")
 				}
-				if o.AftersaleType == "return_refund" && (o.AftersaleStatus != "returning" || o.ReturnTrackingNo == "") {
+				if o.AftersaleType == "return_refund" && ((o.AftersaleStatus != "returning" && o.AftersaleStatus != "inspection_issue") || o.ReturnTrackingNo == "") {
 					return fmt.Errorf("请先审核退货并等待用户提交退货运单")
 				}
 				if o.Amount > 0 && (o.TradeNo == "" || o.PayMethod != "alipay") {
@@ -304,7 +386,9 @@ func adminAftersale(db *gorm.DB, hub *notificationHub, payer alipayPayer) gin.Ha
 			default:
 				return fmt.Errorf("无效的售后操作")
 			}
-			o.AftersaleNote = req.Note
+			if req.Action != "refund" || req.Note != "" {
+				o.AftersaleNote = req.Note
+			}
 			return nil
 		})
 		if err != nil {

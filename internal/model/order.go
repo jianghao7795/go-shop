@@ -63,11 +63,13 @@ type Order struct {
 	AftersaleType           string           `json:"aftersaleType" gorm:"size:32"`
 	AftersaleReason         string           `json:"aftersaleReason" gorm:"size:500"`
 	AftersaleStatus         string           `json:"aftersaleStatus" gorm:"size:32"`
-	AftersalePreviousStatus string           `json:"-" gorm:"size:20"`
+	AftersalePreviousStatus string           `json:"aftersalePreviousStatus" gorm:"size:20"`
 	AftersaleNote           string           `json:"aftersaleNote" gorm:"size:500"`
+	InspectionNote          string           `json:"inspectionNote" gorm:"size:500"`
 	ReturnAddress           string           `json:"returnAddress" gorm:"size:500"`
 	ReturnCarrier           string           `json:"returnCarrier" gorm:"size:64"`
 	ReturnTrackingNo        string           `json:"returnTrackingNo" gorm:"size:128"`
+	ReturnDeadline          *time.Time       `json:"returnDeadline" gorm:"index"`
 	RefundRestock           bool             `json:"-"`
 	RefundedAt              *time.Time       `json:"refundedAt"`
 }

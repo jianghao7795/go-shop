@@ -9,8 +9,9 @@ export interface Order {
   items: OrderItem[]; createdAt: string; paidAt: string | null;
   carrier: string; trackingNo: string; shippedAt: string | null;
   logistics: { time: string; text: string }[] | null;
+  returnDeadline: string | null; aftersalePreviousStatus: string;
   aftersaleType: string; aftersaleReason: string; aftersaleStatus: string;
-  aftersaleNote: string; returnAddress: string; returnCarrier: string;
+  aftersaleNote: string; inspectionNote: string; returnAddress: string; returnCarrier: string;
   returnTrackingNo: string; refundedAt: string | null;
 }
 
@@ -27,8 +28,13 @@ export const orderStatuses: Record<string, { text: string; color: string }> = {
 
 export const aftersaleStatuses: Record<string, string> = {
   requested: "等待审核", returning: "等待退货并验收", refunding: "退款确认中",
+  withdrawn: "买家已撤回", expired: "逾期未寄回，申请已关闭", inspection_issue: "退货验收异常，待协商", closed_issue: "验收异常已处理，申请已关闭",
   rejected: "申请已驳回", refunded: "退款已完成",
 };
+
+export function canWithdrawAftersale(order: Order): boolean {
+  return order.status === "aftersale" && ["paid", "shipped", "completed", "finished"].includes(order.aftersalePreviousStatus) && ["requested", "returning"].includes(order.aftersaleStatus) && !order.returnTrackingNo;
+}
 
 export function canApplyAftersale(order: Order): boolean {
   return ["paid", "shipped", "completed", "finished"].includes(order.status);

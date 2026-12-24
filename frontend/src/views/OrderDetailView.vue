@@ -4,7 +4,7 @@ import { useRoute } from "vue-router";
 import { showConfirmDialog, showToast } from "vant";
 import http from "../lib/http";
 import AftersaleForm from "../components/AftersaleForm.vue";
-import { aftersaleStatuses, canApplyAftersale, orderStatuses as statusMap, type Order } from "../lib/orders";
+import { aftersaleStatuses, canApplyAftersale, canWithdrawAftersale, orderStatuses as statusMap, type Order } from "../lib/orders";
 import { errMsg } from "../lib/errmsg";
 import { markOrdersViewed } from "../lib/orderReads";
 import { useUserStore } from "../stores/user";
@@ -140,6 +140,18 @@ async function cancelOrder() {
   await changeStatus("cancelled", "取消订单");
 }
 
+async function withdraw() {
+  if (!order.value || returning.value) return;
+  try { await showConfirmDialog({ title: "撤回售后申请", message: "撤回后订单将恢复到申请前的状态。" }); } catch { return; }
+  returning.value = true;
+  try {
+    await http.post("/api/orders/" + order.value.id + "/aftersale/withdraw");
+    showToast("售后申请已撤回");
+    await load();
+  } catch (e) { showToast(errMsg(e, "撤回失败")); }
+  finally { returning.value = false; }
+}
+
 async function saveReturn() {
   if (!order.value || returning.value) return;
   returning.value = true;
@@ -197,8 +209,12 @@ onUnmounted(() => { requestVersion++; });
         <van-cell title="售后进度" :value="aftersaleStatuses[order.aftersaleStatus] || order.aftersaleStatus" />
         <van-cell title="售后类型" :value="order.aftersaleType === 'return_refund' ? '退货退款' : '仅退款'" />
         <van-cell title="申请原因" :label="order.aftersaleReason" />
+        <van-cell v-if="order.inspectionNote" title="验收异常原因" :label="order.inspectionNote" />
         <van-cell v-if="order.aftersaleNote" title="商家回复" :label="order.aftersaleNote" />
         <van-cell v-if="order.returnAddress" title="退货地址" :label="order.returnAddress" />
+        <van-cell v-if="order.returnDeadline && order.aftersaleStatus === 'returning'" title="退货运单提交期限" :label="new Date(order.returnDeadline).toLocaleString() + ' 前提交，逾期自动关闭申请'" />
+        <van-cell v-if="order.returnTrackingNo" title="已提交退货运单" :value="order.returnCarrier" :label="order.returnTrackingNo" />
+        <van-cell v-if="order.aftersaleStatus === 'inspection_issue'" title="联系商家协商" is-link to="/service" />
         <van-cell v-if="order.refundedAt" title="退款时间" :value="new Date(order.refundedAt).toLocaleString()" />
         <van-form v-if="order.status === 'aftersale' && order.aftersaleStatus === 'returning'" @submit="saveReturn">
           <van-field v-model="returnCarrier" label="退货快递" maxlength="64" :rules="[{ required: true, message: '请填写快递公司' }]" />
@@ -210,6 +226,7 @@ onUnmounted(() => { requestVersion++; });
         <van-button v-if="order.status === 'pending'" round type="danger" @click="$router.push('/pay/' + order.id)">去支付</van-button>
         <van-button v-if="order.status === 'pending'" round plain type="default" @click="cancelOrder()">取消订单</van-button>
         <van-button v-if="order.status === 'shipped'" round type="primary" @click="changeStatus('completed', '确认收货')">确认收货</van-button>
+        <van-button v-if="canWithdrawAftersale(order)" round plain :loading="returning" @click="withdraw">撤回售后申请</van-button>
         <van-button v-if="canApplyAftersale(order)" round plain type="warning" @click="aftersaleOrder = order">申请售后</van-button>
         <van-button v-if="order.status === 'completed'" round type="success" @click="$router.push('/review/' + order.id)">评价</van-button>
       </div>

@@ -49,6 +49,79 @@ func requireStatus(t *testing.T, w *httptest.ResponseRecorder, want int) {
 	}
 }
 
+func TestReturnExitPaths(t *testing.T) {
+	for _, outcome := range []string{"withdraw", "expired", "close_issue", "refund"} {
+		t.Run(outcome, func(t *testing.T) {
+			db := newTestDB(t)
+			hub := newNotificationHub()
+			o, p := paidLifecycleOrder(t, db, "return-"+outcome)
+			ship := func(h gin.HandlerFunc, body string, code int) {
+				t.Helper()
+				requireStatus(t, lifecycleRequest(t, h, o.ID, body), code)
+			}
+			payer := &lifecyclePayer{refundFn: func(string, string, string) error { return nil }}
+			admin := adminAftersale(db, hub, payer)
+			ship(adminShipOrder(db, hub), "{\"carrier\":\"快递\",\"trackingNo\":\"OUT123\"}", 200)
+			ship(applyAftersale(db, hub), "{\"type\":\"return_refund\",\"reason\":\"尺码不合\"}", 200)
+			ship(admin, "{\"action\":\"approve_return\",\"returnAddress\":\"上海市1号\"}", 200)
+			var current model.Order
+			if err := db.First(&current, o.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if current.ReturnDeadline == nil || time.Until(*current.ReturnDeadline) < returnShippingWindow-time.Minute {
+				t.Fatal("missing return deadline")
+			}
+			deadline := *current.ReturnDeadline
+			if err := expireUnsentReturns(db, hub, deadline.Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			status, progress, stock := model.OrderStatusShipped, "", 3
+			switch outcome {
+			case "withdraw":
+				ship(withdrawAftersale(db, hub), "{}", 200)
+				progress = "withdrawn"
+			case "expired":
+				past := time.Now().Add(-time.Minute)
+				db.Model(&o).Update("return_deadline", past)
+				ship(submitReturn(db), "{\"carrier\":\"快递\",\"trackingNo\":\"LATE123\"}", 400)
+				if err := expireUnsentReturns(db, hub, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				progress = "expired"
+			default:
+				ship(admin, "{\"action\":\"inspection_issue\",\"note\":\"未收到包裹\"}", 400)
+				ship(submitReturn(db), "{\"carrier\":\"快递\",\"trackingNo\":\"RET123\"}", 200)
+				ship(withdrawAftersale(db, hub), "{}", 400)
+				if err := expireUnsentReturns(db, hub, deadline.Add(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				ship(admin, "{\"action\":\"inspection_issue\"}", 400)
+				ship(admin, "{\"action\":\"inspection_issue\",\"note\":\"退回商品型号不符\"}", 200)
+				if outcome == "refund" {
+					ship(admin, `{"action":"refund","restock":true,"note":"已与买家协商处理"}`, 200)
+					status, progress, stock = model.OrderStatusRefunded, "refunded", 5
+				} else {
+					ship(admin, "{\"action\":\"close_issue\"}", 400)
+					ship(admin, "{\"action\":\"close_issue\",\"note\":\"已与买家协商处理\"}", 200)
+					progress = "closed_issue"
+				}
+			}
+			// Reload into a fresh value so optional columns are checked as stored.
+			var final model.Order
+			db.First(&final, o.ID)
+			db.First(&p, p.ID)
+			if outcome == "close_issue" || outcome == "refund" {
+				if final.InspectionNote != "退回商品型号不符" || final.AftersaleNote != "已与买家协商处理" {
+					t.Fatalf("inspection and resolution notes: %q, %q", final.InspectionNote, final.AftersaleNote)
+				}
+			}
+			if final.Status != status || final.AftersaleStatus != progress || final.ReturnDeadline != nil || p.Stock != stock {
+				t.Fatalf("unexpected return result: %+v stock=%d", final, p.Stock)
+			}
+		})
+	}
+}
+
 func paidLifecycleOrder(t *testing.T, db *gorm.DB, name string) (model.Order, model.Product) {
 	t.Helper()
 	p := model.Product{Name: name, Stock: 5, Price: 1000, OnShelf: true}
@@ -206,6 +279,13 @@ func TestOrderLifecycleMigrationIsRepeatable(t *testing.T) {
 	db.Create(&old)
 	newOrder := model.Order{OrderNo: "new", Status: model.OrderStatusPending, LifecycleVersion: 1}
 	db.Create(&newOrder)
+	openIssue := model.Order{OrderNo: "legacy-inspection", Status: model.OrderStatusAftersale, AftersaleStatus: "inspection_issue", AftersaleNote: "包裹内型号不符"}
+	closedIssue := model.Order{OrderNo: "legacy-resolution", Status: model.OrderStatusShipped, AftersaleStatus: "closed_issue", AftersaleNote: "协商关闭"}
+	for _, order := range []*model.Order{&openIssue, &closedIssue} {
+		if err := db.Create(order).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i := 0; i < 2; i++ {
 		if err := migrateOrderLifecycle(db); err != nil {
 			t.Fatal(err)
@@ -213,6 +293,16 @@ func TestOrderLifecycleMigrationIsRepeatable(t *testing.T) {
 	}
 	db.First(&old, old.ID)
 	db.First(&newOrder, newOrder.ID)
+	var migrated, closed model.Order
+	if err := db.First(&migrated, openIssue.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&closed, closedIssue.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if migrated.InspectionNote != "包裹内型号不符" || migrated.AftersaleNote != "" || closed.InspectionNote != "" || closed.AftersaleNote != "协商关闭" {
+		t.Fatalf("unexpected migrated notes: %+v %+v", migrated, closed)
+	}
 	if !old.StockDeducted || old.LifecycleVersion != 1 || newOrder.PaymentStarted {
 		t.Fatalf("bad migration: %+v %+v", old, newOrder)
 	}
