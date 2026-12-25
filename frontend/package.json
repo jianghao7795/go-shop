@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@vant/area-data": "^2.2.0",
-    "@wailsio/runtime": "3.0.0-beta.27",
+    "@wailsio/runtime": "3.1.0",
     "@wangeditor/basic-modules": "^1.1.7",
     "@wangeditor/code-highlight": "^1.0.3",
     "@wangeditor/core": "^1.1.19",
